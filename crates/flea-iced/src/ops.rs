@@ -194,15 +194,17 @@ impl Pane {
         if self.renaming.as_ref().is_some_and(|r| r.pending.is_some()) {
             return vec![];
         }
-        self.start_rename_at(self.cursor)
+        self.start_rename_at(self.cursor, false)
     }
 
-    pub(crate) fn start_rename_at(&mut self, index: usize) -> Vec<Effect> {
+    // A made folder's whole name is selected, so the first key typed replaces it (2026-11-11); F2
+    // keeps the caret at the end, as it always has.
+    pub(crate) fn start_rename_at(&mut self, index: usize, select_all: bool) -> Vec<Effect> {
         let Some(row) = self.row_at(index) else { return vec![] };
         let source = join(&self.path, &row.n);
         self.renaming = Some(Rename { index, source, draft: row.n.clone(), error: String::new(), pending: None });
         let mut out = self.place_cursor(index);
-        out.push(Effect::FocusRename);
+        out.push(Effect::FocusRename { select_all });
         out
     }
 
@@ -293,7 +295,7 @@ impl Pane {
             self.select_anchor = self.cursor;
         }
         if anchor.rename {
-            out.extend(self.start_rename_at(index));
+            out.extend(self.start_rename_at(index, true));
         }
         out
     }

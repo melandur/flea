@@ -19,11 +19,15 @@ impl Chooser {
         }
     }
 
-    pub fn rows_arrived(&mut self, start: usize, rows: Vec<Row>) {
-        if self.receiving_latest {
-            self.held = start;
-            self.rows = rows;
+    // The query narrows the new rows, and a made folder's anchor lands on them.
+    pub fn rows_arrived(&mut self, start: usize, rows: Vec<Row>) -> Vec<Effect> {
+        if !self.receiving_latest {
+            return vec![];
         }
+        self.held = start;
+        self.rows = rows;
+        self.refilter();
+        self.land()
     }
 
     pub fn failed(&mut self, place: &str, msg: &str) -> Vec<Effect> {
@@ -48,12 +52,18 @@ impl Chooser {
     }
 
     pub fn changed(&mut self, path: &str) -> Vec<Effect> {
+        // A made folder's landing or its name field owes the re-read, which would move its row.
+        if path == self.path && self.making_busy() {
+            self.making.owed = true;
+            return vec![];
+        }
         if path == self.path && !self.submitting() { self.open_without_history(path) } else { vec![] }
     }
 
-    // The listing is a window around the viewport, so scrolling past what is held refetches it.
+    // The listing is a window around the viewport, so scrolling past what is held refetches it;
+    // under a query nothing does, because the query narrows the rows held and nothing else.
     pub fn drifted(&self, first_visible: usize) -> Option<Effect> {
-        if self.backend_unavailable || self.total == 0 || self.pending_listings > 0 {
+        if self.backend_unavailable || self.total == 0 || self.pending_listings > 0 || self.filtering() {
             return None;
         }
         let held_end = self.held + self.rows.len();

@@ -55,7 +55,9 @@ impl Flea {
                 )),
                 Effect::Message(text) => tasks.push(self.show(text, false)),
                 Effect::Alert(text) => tasks.push(self.show(text, true)),
-                Effect::FocusRename => tasks.push(operation::focus(RENAME_ID)),
+                Effect::FocusRename { select_all: false } => tasks.push(operation::focus(RENAME_ID)),
+                // focus() puts the caret at the end, so the selection has to come after it.
+                Effect::FocusRename { select_all: true } => tasks.push(operation::focus(RENAME_ID).chain(operation::select_all(RENAME_ID))),
                 Effect::Settle(generation, ms) => {
                     let side = self.side;
                     tasks.push(Task::perform(sleep(Duration::from_millis(ms)), move |_| Message::Settled(side, generation)));

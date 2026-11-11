@@ -7,8 +7,8 @@ use iced::keyboard::{key::Named, Key, Modifiers};
 use iced::Task;
 
 // QueryLine.printable: one character, not a control or DEL, and no Ctrl or Super; Alt is allowed
-// because some layouts reach printable characters through it.
-fn printable(text: Option<&str>, modifiers: Modifiers) -> Option<String> {
+// because some layouts reach printable characters through it. The chooser's filter reads it too.
+pub(crate) fn printable(text: Option<&str>, modifiers: Modifiers) -> Option<String> {
     let t = text?;
     let mut chars = t.chars();
     let c = chars.next()?;

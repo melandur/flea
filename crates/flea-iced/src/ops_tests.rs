@@ -97,7 +97,7 @@ fn trash_sends_rows_and_lands_on_the_row_that_took_the_blocks_place() {
 fn rename_refuses_a_bad_name_inside_the_editor_and_a_late_reply_finishes_nothing() {
     let mut p = pane(3);
     p.step(1);
-    assert!(p.start_rename().contains(&Effect::FocusRename));
+    assert!(p.start_rename().contains(&Effect::FocusRename { select_all: false }));
     p.rename_input("a/b".into());
     assert!(p.commit_rename().is_empty());
     assert_eq!(p.renaming.as_ref().unwrap().error, "A name cannot be empty, . or .., or contain /.");
@@ -122,7 +122,8 @@ fn a_new_folder_lands_the_cursor_on_it_with_its_rename_field_open() {
     assert_eq!(out[0], Effect::Message("Created New Folder · Ctrl+Z undoes".into()));
     p.receive(Reply::Listed { n: 3, v: 0 });
     let out = p.receive(Reply::Rows { start: 0, rows: vec![row("New Folder", true), row("a", false), row("b", false)], kinds: vec![] });
-    assert!(out.contains(&Effect::FocusRename));
+    // Its whole name is selected, so the first key typed replaces it (2026-11-11).
+    assert!(out.contains(&Effect::FocusRename { select_all: true }));
     assert_eq!(p.renaming.as_ref().unwrap().source, "/d/New Folder");
 }
 

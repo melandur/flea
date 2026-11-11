@@ -249,6 +249,24 @@ iced, staged so the QML tree stays shippable until the iced one reaches parity.
      malformed history file reads as an empty Recent, where Qt's reader kept the bookmarks before
      the break. The focus ring is the rail, the list, the Filename field and the two collision
      buttons; the chrome's buttons answer the pointer only.
+   - **Filter and new folder, the operator's ruling of 2026-11-11.** A printable key in the list
+     (`searchkeys::printable`, Space aside, which still marks) opens the filter with that key in it,
+     and the chrome's filter button opens it empty. It is `filter.rs`'s match and summary over the
+     rows held, a Recent row matched by the leaf it draws, so it tests the chooser's ~70 held rows
+     where the window holds 350, and nothing drifts the window under it. Escape takes it away before
+     it refuses the request; another folder or Recent forgets it, a chip, Ctrl+H or a watched re-read
+     keeps it. The cursor stays a listing row and a mark stays a path, so a mark survives any query.
+     Ctrl+N and the folder-plus button send the window's `mkdir`, refused out loud in Recent; the
+     `made` folder is listed again with the query gone, found past the held rows through `locate`,
+     and opened in a name field, the window's `Rename` and `rename`. A refused name stays in the field,
+     a failed `mkdir` is said in the footer, Escape keeps the name it was made with, and a watched
+     re-read waits for the field. That is the one write the chooser makes. **Everywhere a made
+     folder's field opens, the window's three views included, its whole name is selected**, focus and
+     then iced's `select_all`, because focus puts the caret at the end; F2 is unchanged. The footer
+     names Ctrl+N, which Picker.js never did. Unit tests drive the narrowing, Escape's order, a mark
+     across queries, the landing past the held rows and the refusals, and a live test makes and names
+     a folder through the real backend, red when the `mkdir` is mutated. **Not driven:** the
+     selection itself, which only a window shows, because this box has no sway for the headless suite.
    - **The launch.** `FLEA_FRONTEND=iced` makes `flea --gui` and `flea --pick` exec `flea-iced`
      (`FLEA_ICED_BIN`, else beside the binary, else this tree's own `crates/flea-iced/target`), with
      `FLEA_BIN` handed over the way `qs` gets it and huge pages off across the exec exactly as for

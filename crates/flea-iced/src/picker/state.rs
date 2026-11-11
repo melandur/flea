@@ -20,6 +20,8 @@ pub enum Effect {
     FocusCancel,
     // A transient message to clear after its 4 s, unless a newer one replaced it.
     Expire(u64),
+    // A made folder's name field: focused, with the whole name selected so a key replaces it.
+    FocusEdit,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -59,6 +61,8 @@ pub struct Chooser {
     pub answered: bool,
     pub show_hidden: bool,
     pub visible_rows: usize,
+    pub query: picker::filter::Query,
+    pub making: picker::mkdir::Making,
 }
 
 impl Chooser {
@@ -94,6 +98,8 @@ impl Chooser {
             answered: false,
             show_hidden: false,
             visible_rows,
+            query: Default::default(),
+            making: Default::default(),
         }
     }
 
@@ -164,7 +170,7 @@ impl Chooser {
         if self.backend_unavailable {
             return vec![];
         }
-        self.path = next.to_string();
+        self.arrive(next);
         self.total = 0;
         self.held = 0;
         self.rows.clear();
@@ -277,12 +283,6 @@ impl Chooser {
         }
         let up = picker::parent_of(&self.path);
         if up == self.path { vec![] } else { self.open(&up) }
-    }
-
-    pub fn move_cursor(&mut self, delta: i64) {
-        if self.total > 0 {
-            self.cursor = (self.cursor as i64 + delta).clamp(0, self.total as i64 - 1) as usize;
-        }
     }
 
     // Space. A directory is markable only when the request asked for one, and a file only when not.

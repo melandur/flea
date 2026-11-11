@@ -1,7 +1,7 @@
 // The file chooser window, ui/picker.qml in iced: one portal request, one window, answered through
 // the reply file tools/flea-portal reads. The same backend, rows and places the browser window draws
-// with, and none of its operations: a chooser that can rename or delete is a file manager wearing a
-// dialog's clothes.
+// with, and of its operations only a new folder and its name (2026-11-11): a chooser that can rename
+// or delete is a file manager wearing a dialog's clothes.
 use crate::backend::{self, Backend};
 use crate::devices::{self, Device};
 use crate::picker::{self, recent, RECENT};
@@ -54,9 +54,9 @@ pub struct Picking {
     pub scroll_y: f32,
     pub viewport_h: f32,
     last_tap: Option<(usize, Instant)>,
-    // The folder and cursor last scrolled into view: only a change to either scrolls, so the wheel
-    // and the rows it asks for never pull the list back to the cursor.
-    revealed: (String, usize),
+    // The folder, cursor and drawn count last scrolled into view: only a change to one scrolls, so
+    // the wheel and the rows it asks for never pull the list back to the cursor, and a query does.
+    revealed: (String, usize, usize),
     quitting: bool,
 }
 
@@ -75,6 +75,7 @@ pub enum PMsg {
     UseLocation,
     Cancel,
     SaveName(String),
+    Tool(super::tools::Tool),
     RecentRead(Vec<String>),
     Devices(Vec<Device>),
     Expire(u64),
@@ -105,7 +106,7 @@ pub fn boot() -> (Picking, Task<PMsg>) {
         scroll_y: 0.0,
         viewport_h: 10.0 * ROW_H,
         last_tap: None,
-        revealed: (String::new(), 0),
+        revealed: (String::new(), 0, 0),
         quitting: false,
     };
     p.rebuild_places();
@@ -180,6 +181,7 @@ impl Picking {
                     tasks.push(operation::focus(iced::widget::Id::new("none")));
                 }
                 Effect::Expire(g) => tasks.push(Task::perform(sleep(MESSAGE_LIFE), move |_| PMsg::Expire(g))),
+                Effect::FocusEdit => tasks.push(operation::focus(super::tools::EDIT_ID).chain(operation::select_all(super::tools::EDIT_ID))),
             }
         }
         tasks.push(self.reveal());
@@ -213,21 +215,21 @@ impl Picking {
 
     // Keep the cursor row on screen after a key moved it, or a new folder put it back on row 0.
     fn reveal(&mut self) -> Task<PMsg> {
-        if self.revealed.0 == self.c.path && self.revealed.1 == self.c.cursor {
+        let key = (self.c.path.clone(), self.c.cursor, self.c.view_total());
+        if std::mem::replace(&mut self.revealed, key.clone()) == key {
             return Task::none();
         }
-        self.revealed = (self.c.path.clone(), self.c.cursor);
-        let top = self.c.cursor as f32 * ROW_H;
+        let top = self.c.cursor_view() as f32 * ROW_H;
         let y = if top < self.scroll_y {
             top
         } else if top + ROW_H > self.scroll_y + self.viewport_h {
             top + ROW_H - self.viewport_h
         } else {
-            return Task::none();
+            self.scroll_y
         };
-        // Recorded here too: iced answers no scroll for a listing that fits, so a short folder
-        // entered from one scrolled far down would keep the old offset and draw none of its rows.
-        let y = y.min((self.c.total as f32 * ROW_H - self.viewport_h).max(0.0)).max(0.0);
+        // Recorded here too: iced answers no scroll for a listing that fits, so a short folder, or a
+        // query that leaves few rows, would keep the old offset and draw the rows above it as space.
+        let y = y.min((self.c.view_total() as f32 * ROW_H - self.viewport_h).max(0.0)).max(0.0);
         self.scroll_y = y;
         operation::scroll_to(LIST_ID, scrollable::AbsoluteOffset { x: 0.0, y })
     }
@@ -285,14 +287,14 @@ impl Picking {
                 // and never sends, because a double click that hands a file over is a send nobody asked for.
                 let again = self.last_tap.is_some_and(|(at, when)| at == i && when.elapsed() < DOUBLE_TAP);
                 self.last_tap = if again { None } else { Some((i, Instant::now())) };
-                self.c.cursor = i;
+                let mut effects = self.c.tap_row(i);
                 self.focus = Focus::List;
                 let row = self.c.row_for(i).cloned();
-                let effects = match row {
+                effects.extend(match row {
                     Some(r) if again && picker::is_directory(&r) => self.c.open(&picker::row_path(&self.c.path, &r.n)),
                     Some(r) if again && self.c.markable(&r) => self.c.toggle_mark(i),
                     _ => vec![],
-                };
+                });
                 self.run(effects)
             }
             PMsg::Check(i) => {
@@ -333,6 +335,7 @@ impl Picking {
                 let effects = self.c.set_save_name(text);
                 self.run(effects)
             }
+            PMsg::Tool(t) => self.tool(t),
             PMsg::RecentRead(paths) => {
                 let effects = self.c.recent_read(paths);
                 self.run(effects)
@@ -369,14 +372,12 @@ impl Picking {
                     self.c.listed(n);
                     vec![]
                 }
-                Reply::Rows { start, rows, .. } => {
-                    self.c.rows_arrived(start, rows);
-                    vec![]
-                }
+                Reply::Rows { start, rows, .. } => self.c.rows_arrived(start, rows),
                 Reply::Changed { path, .. } => self.c.changed(&path),
-                Reply::Error { r#where, msg, .. } => self.c.failed(&r#where, &msg),
+                Reply::Error { r#where, msg, path } => self.c.failed_at(&r#where, &msg, &path),
                 Reply::Picker(answer) => self.c.checked(answer),
-                _ => vec![],
+                // made, renamed and located: the one folder this window makes.
+                other => self.c.op_reply(other),
             },
         };
         self.run(effects)

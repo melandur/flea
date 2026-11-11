@@ -38,7 +38,9 @@ impl Picking {
                 self.icon_button("check", picker::accept_label(&self.c.req, self.c.marks.len()), (self.c.marks.len() > 1).then(|| self.c.marks.len().to_string()), true, self.c.can_accept().then_some(PMsg::Accept))]
             .spacing(8)
             .align_y(iced::Center),
-            row![back, up, text(location).color(p.muted).wrapping(text::Wrapping::None)].spacing(8).align_y(iced::Center),
+            row![back, up, container(text(location).color(p.muted).wrapping(text::Wrapping::None)).width(Length::Fill).clip(true), self.filter_button(), self.folder_button()]
+                .spacing(8)
+                .align_y(iced::Center),
         ]
         .spacing(6);
         let chips = picker::chips(&self.c.req);
@@ -53,12 +55,15 @@ impl Picking {
             }
             strip = strip.push(line);
         }
+        if let Some(line) = self.query_line() {
+            strip = strip.push(line);
+        }
         container(strip).padding([8.0, PAD_X]).width(Length::Fill).style(move |_| container::Style::default().background(p.surface)).into()
     }
 
     // A glyph button with its action named in a tooltip; the primary one is filled with the accent and
     // carries the marked count beside its check.
-    fn icon_button(&self, glyph: &'static str, tip: String, count: Option<String>, primary: bool, press: Option<PMsg>) -> Element<'_, PMsg> {
+    pub(super) fn icon_button(&self, glyph: &'static str, tip: String, count: Option<String>, primary: bool, press: Option<PMsg>) -> Element<'_, PMsg> {
         let p = self.palette;
         let enabled = press.is_some();
         let ink = match (primary, enabled) {
@@ -114,12 +119,16 @@ impl Picking {
             Listing::Loading if self.c.total == 0 => return container(text("").color(p.muted)).center(Length::Fill).into(),
             _ => {}
         }
-        let total = self.c.total;
+        if let Some(tile) = self.nothing_matched() {
+            return tile;
+        }
+        // Under a query the count is what it shows, and each drawn position names its listing row.
+        let total = self.c.view_total();
         let first = ((self.scroll_y / ROW_H).floor().max(0.0) as usize).min(total);
         let shown = ((self.viewport_h / ROW_H).ceil() as usize + 1).min(total - first);
         let mut rows = column![space().height(first as f32 * ROW_H)];
-        for i in first..first + shown {
-            rows = rows.push(self.row(i));
+        for v in first..first + shown {
+            rows = rows.push(self.c.at_view(v).map_or_else(|| space().height(ROW_H).into(), |i| self.row(i)));
         }
         rows = rows.push(space().height((total - first - shown) as f32 * ROW_H));
         scrollable(rows.width(Length::Fill)).id(Id::new(LIST_ID)).on_scroll(PMsg::Scrolled).height(Length::Fill).width(Length::Fill).into()
@@ -141,13 +150,13 @@ impl Picking {
             space().width(24).into()
         };
         // A Recent row is its whole path under "/", drawn by its own leaf.
-        let name = if self.c.recent() { r.n.rsplit('/').next().unwrap_or(&r.n).to_string() } else { r.n.clone() };
+        let name = self.c.drawn_name(r).to_string();
         let ink = if format::is_symlink(r.p) { p.symlink } else { p.foreground };
         let size = if r.d { String::new() } else if r.p == 0 { "--".into() } else { format::size(r.s) };
         let date = if r.p == 0 { "--".into() } else { format::date(r.m).split(' ').next().unwrap_or("").to_string() };
         let cells = row![
             self.mark(r),
-            text(name).color(ink).width(Length::Fill).wrapping(text::Wrapping::None),
+            self.name_cell(i, name, ink),
             text(size).color(p.muted).width(SIZE_W.min(70.0)),
             text(date).color(p.muted).width(DATE_W),
         ]

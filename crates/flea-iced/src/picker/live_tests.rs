@@ -59,13 +59,12 @@ impl Live {
                     self.c.listed(n);
                     vec![]
                 }
-                Some(Reply::Rows { start, rows, .. }) => {
-                    self.c.rows_arrived(start, rows);
-                    vec![]
-                }
-                Some(Reply::Error { r#where, msg, .. }) => self.c.failed(&r#where, &msg),
+                Some(Reply::Rows { start, rows, .. }) => self.c.rows_arrived(start, rows),
+                Some(Reply::Changed { path, .. }) => self.c.changed(&path),
+                Some(Reply::Error { r#where, msg, path }) => self.c.failed_at(&r#where, &msg, &path),
                 Some(Reply::Picker(answer)) => self.c.checked(answer),
-                _ => vec![],
+                Some(other) => self.c.op_reply(other),
+                None => vec![],
             };
             self.run(out);
         }
@@ -141,6 +140,41 @@ fn a_chooser_round_trip_through_the_real_backend() {
     live.run(e);
     live.until("the reviewed save", |l| l.answer.is_some());
     assert!(live.answer.as_deref().unwrap().contains(&super::file_uri(&format!("{dir}/b.txt"))));
+    drop(live);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+// Ctrl+N's folder through the real backend: the query goes, the field opens on the folder the
+// backend named, and the name typed into it is the one on disk.
+#[test]
+fn a_new_folder_and_its_name_through_the_real_backend() {
+    let Some(bin) = std::env::var("FLEA_BIN").ok().filter(|b| !b.is_empty()) else {
+        eprintln!("live: FLEA_BIN is not set, so the chooser's new folder was skipped");
+        return;
+    };
+    let root = std::env::temp_dir().join(format!("flea-iced-picker-mkdir-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("a.txt"), b"x").unwrap();
+    let dir = root.to_str().unwrap().to_string();
+    let mut live = Live::start(&bin, &format!(r#"{{"folder":"{dir}"}}"#), root.join("none.xbel"));
+    let e = live.c.start("/");
+    live.run(e);
+    live.until("the listing", |l| !l.c.rows.is_empty());
+    live.c.query_typed("zzz");
+    let e = live.c.new_folder();
+    live.run(e);
+    live.until("the made folder's field", |l| l.c.making.edit.is_some());
+    assert!(!live.c.filtering());
+    let edit = live.c.making.edit.clone().unwrap();
+    assert_eq!((edit.draft.as_str(), live.c.row_for(edit.index).map(|r| r.n.as_str())), ("New Folder", Some("New Folder")));
+    live.c.edit_input("Invoices".into());
+    let e = live.c.commit_edit();
+    live.run(e);
+    live.until("the renamed folder under the cursor", |l| {
+        l.c.making.edit.is_none() && l.c.making.anchor.is_none() && l.c.row_for(l.c.cursor).is_some_and(|r| r.n == "Invoices")
+    });
+    assert!(root.join("Invoices").is_dir() && !root.join("New Folder").exists());
     drop(live);
     let _ = std::fs::remove_dir_all(&root);
 }

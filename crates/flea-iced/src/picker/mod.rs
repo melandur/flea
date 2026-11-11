@@ -14,12 +14,15 @@ pub const ALL_FILES: &str = "All files";
 pub const RECENT: &str = "flea:recent";
 pub const RECENT_LABEL: &str = "Recent";
 pub mod app;
+mod filter;
 mod keys;
 #[cfg(test)]
 mod live_tests;
+mod mkdir;
 pub mod recent;
 mod replies;
 pub mod state;
+mod tools;
 mod view;
 
 pub const NAME_REFUSED: &str = "a name cannot be empty, . or .. , or contain a separator";
@@ -147,13 +150,14 @@ pub fn status_line(count: usize, bytes: u64) -> String {
     if count == 0 { "0 selected".into() } else { format!("{count} selected · {}", format::size(bytes)) }
 }
 
-// The footer's right half, which says only the keys this mode actually answers.
+// The footer's right half, which says only the keys this mode actually answers. Ctrl+N is the
+// operator's ruling of 2026-11-11, which Picker.js never had.
 pub fn hints(r: &Req) -> String {
     if r.saving() {
-        return "Enter save · Esc cancel".into();
+        return "Enter save · Ctrl+N new folder · Esc cancel".into();
     }
     let pick = if r.directory { "Space mark · Enter choose · Right open" } else { "Space mark · Enter send · Right open" };
-    format!("{pick} · Esc cancel")
+    format!("{pick} · Ctrl+N new folder · Esc cancel")
 }
 
 // The caller's filters, then All files, which is always explicit; no filters is no chip row at all.

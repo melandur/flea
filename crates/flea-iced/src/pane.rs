@@ -34,7 +34,7 @@ pub enum Effect {
     // The same slot, drawn in the error role; Escape dismisses it first.
     Alert(String),
     SaveHidden(bool),
-    FocusRename,
+    FocusRename { select_all: bool },
     // Right on a file row: the Quick Look on the cursor row.
     Preview,
     // Restart the settle timer: a Settle message carrying this generation after that many ms.
