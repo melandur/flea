@@ -34,6 +34,10 @@ impl Flea {
     }
 
     pub(crate) fn tab_message(&mut self, msg: Msg) -> Task<Message> {
+        // The Trash confirmation card holds the pane under it, the tab it covers included.
+        if self.trash.confirmation.is_some() {
+            return Task::none();
+        }
         let (view, was) = (self.current_view(), self.tabs_open());
         let m = match msg {
             Msg::Select(i) => self.pane.tab_select(i, &view),
@@ -45,6 +49,9 @@ impl Flea {
 
     // Tabs.openNew: an empty target is Settings > View > Opening's, which defaults to this folder.
     pub(crate) fn open_tab_at(&mut self, target: String) -> Task<Message> {
+        if self.trash.confirmation.is_some() {
+            return Task::none();
+        }
         let target = if !target.is_empty() {
             target
         } else {
@@ -75,6 +82,10 @@ impl Flea {
         if moved && self.preview.active {
             let effects = self.preview.close();
             tasks.push(self.run_preview(effects));
+        }
+        // A tab of its own is a folder of its own: the Trash view over the last one closes.
+        if moved {
+            tasks.extend(self.leave_trash());
         }
         tasks.push(self.run(effects));
         // A tab restores its own view; the split's panes are list-only, so there it keeps the split's.

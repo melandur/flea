@@ -10,10 +10,7 @@ use iced::Task;
 impl Flea {
     pub(crate) fn place_act(&mut self, action: &str, path: String, favourite: Option<usize>) -> Task<Message> {
         match action {
-            "open" => {
-                let effects = self.pane.open(path, None);
-                self.run(effects)
-            }
+            "open" => self.open_dir(path),
             "openTab" => self.open_tab_at(path),
             "openTerminal" => self.open_terminal_at(path),
             "copypath" => self.copy_text(path),

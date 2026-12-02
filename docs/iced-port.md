@@ -546,6 +546,26 @@ iced, staged so the QML tree stays shippable until the iced one reaches parity.
      Delete trashes the cursor row, the rail's row opens the view, Enter on the card's Cancel deletes
      nothing, the destructive button deletes from disk, and Restore from the menu puts a file back,
      57 checks.
+     **Fixed 2026-12-02, operator report "Empty Trash is slow and leaves me stuck in the Trash".**
+     The view closed only on Escape, Backspace and its own Back, so a rail place, a place menu, a
+     crumb, the address line, the bar's Back, Up and mouse back, and a tab change all moved the pane
+     hidden under it. They now go through `trashshell.rs` `leave_trash` / `open_dir`, as Pane.open
+     does, and the confirmation card still holds the view. Empty Trash no longer waits out the size
+     count (`Trash::blocked`), a deletion shows its node progress in the strip, and what failed stays
+     listed under the rows until the next action. In the backend, `gio info` reads many items per
+     process (`trashbrowse/gio.rs`), `prepare` no longer re-runs the full `valid()` before the card
+     can show (the card's 2.5 s check and the delete still do), and an empty folder its owner cannot
+     write (root-owned folders inside a trashed one, the case reported) is removed in place by
+     `claim_remove` when the move into the quarantine is refused. In the split, focusing the other
+     pane closes the view (a click past an open card cancels it, as its backdrop does). The view and
+     the sweep each read answers only from the backend their last request went to (`trash_key`,
+     `sweep_key`), rather than only from the focused one: a deletion sent before the click answered
+     into a backend no longer read, so the view stayed on "Deleting…" and never opened again. The
+     sweep's ids start at 2^40 so neither can take the other's answer, its cancel goes to its own
+     backend, a backend that exits frees what was waiting on it (`Trash::lost`, which lists again
+     with recovery), and leaving the split is refused while a deletion runs in the pane it would
+     quit. Closing the view leaves nothing in flight, so the rail's Trash menu no longer stays
+     greyed after it.
    - **8d-iii-b, the Trash count's monitor, the badge and the 30-day sweep (done).** `trashwatch.rs`
      is ui/TrashMonitor.qml: `gio monitor --dir=trash:///` while the Trash row is shown or the view is
      up, tied to the window by setpriv's parent-death signal and a parent check as TrashMonitor's is,

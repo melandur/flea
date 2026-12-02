@@ -22,13 +22,7 @@ const O_DIRECTORY: i32 = 0o40000;
 const RENAME_NOREPLACE: u32 = 1;
 static NEXT: AtomicUsize = AtomicUsize::new(1);
 extern "C" {
-    fn renameat2(
-        oldfd: i32,
-        old: *const std::os::raw::c_char,
-        newfd: i32,
-        new: *const std::os::raw::c_char,
-        flags: u32,
-    ) -> i32;
+    fn renameat2(oldfd: i32, old: *const std::os::raw::c_char, newfd: i32, new: *const std::os::raw::c_char, flags: u32) -> i32;
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -113,9 +107,15 @@ impl Node {
         if !self.deletion_identity_matches(&identity(&fd_path(parent, name))?) {
             return Err("Trash child changed; remaining data was preserved.".into());
         }
-        let claimed = format!("entry-{}", record_offset);
-        let claimed = OsStr::new(&claimed);
-        rename(parent, name, quarantine, claimed)?;
+        let claimed: &OsStr = &OsString::from(format!("entry-{}", record_offset));
+        if let Err(error) = rename(parent, name, quarantine, claimed) {
+            // A directory changes parent only with write permission on itself, for its `..`: an empty
+            // root-owned folder inside the user's own refuses the claim yet rmdir takes it, as rm does,
+            // and never one with anything in it. Not across a device: a mount inside still stops it.
+            let local = quarantine.metadata().is_ok_and(|q| q.dev() == self.identity.dev);
+            if !local || !self.directory() || !self.deletion_identity_matches(&identity(&fd_path(parent, name))?) { return Err(error); }
+            return std::fs::remove_dir(fd_path(parent, name)).map_err(|e| format!("{}; removing it in place: {}", error, e));
+        }
         let path = fd_path(quarantine, claimed);
         let removal = (|| {
             if !self.deletion_identity_matches(&identity(&path)?) {
@@ -189,10 +189,7 @@ fn matches(tree: &Records, base: &File, root: &OsStr, cancel: &Cancellation, mov
 }
 
 fn open_dir(path: &Path) -> Result<File, String> {
-    OpenOptions::new()
-        .read(true)
-        .custom_flags(O_NOFOLLOW | O_DIRECTORY)
-        .open(path)
+    OpenOptions::new().read(true).custom_flags(O_NOFOLLOW | O_DIRECTORY).open(path)
         .map_err(|e| format!("Could not open Trash directory {}: {}", path.display(), e))
 }
 fn fd_path(file: &File, name: &OsStr) -> PathBuf {
@@ -201,24 +198,13 @@ fn fd_path(file: &File, name: &OsStr) -> PathBuf {
 fn rename(from: &File, old: &OsStr, to: &File, new: &OsStr) -> Result<(), String> {
     let old = CString::new(old.as_bytes()).map_err(|_| "Invalid Trash filename.")?;
     let new = CString::new(new.as_bytes()).map_err(|_| "Invalid quarantine filename.")?;
-    if unsafe {
-        renameat2(
-            from.as_raw_fd(),
-            old.as_ptr(),
-            to.as_raw_fd(),
-            new.as_ptr(),
-            RENAME_NOREPLACE,
-        )
-    } != 0
-    {
+    if unsafe { renameat2(from.as_raw_fd(), old.as_ptr(), to.as_raw_fd(), new.as_ptr(), RENAME_NOREPLACE) } != 0 {
         return Err(std::io::Error::last_os_error().to_string());
     }
     Ok(())
 }
 fn identity(path: &Path) -> Result<Identity, String> {
-    path.symlink_metadata()
-        .map(|m| Identity::of(&m))
-        .map_err(|e| e.to_string())
+    path.symlink_metadata().map(|m| Identity::of(&m)).map_err(|e| e.to_string())
 }
 
 fn snapshot_tree(path: &Path, payload: &Identity, manifest: &mut Manifest, scratch: &Path,
@@ -427,13 +413,18 @@ impl Reviewed {
             && self.payload.mode & 0o170000 == other.payload.mode & 0o170000
             && self.metadata.dev == other.metadata.dev && self.metadata.ino == other.metadata.ino
     }
-    pub fn delete(&self, recovery_root: &Path) -> Result<(), String> {
-        self.delete_after(recovery_root, || {})
+    #[cfg(test)]
+    pub fn delete(&self, recovery_root: &Path) -> Result<(), String> { self.delete_counting(recovery_root, &mut || {}) }
+    // `tick` runs once for each node removed, which is what the Trash view's deletion reports progress by.
+    pub fn delete_counting(&self, recovery_root: &Path, tick: &mut dyn FnMut()) -> Result<(), String> {
+        self.delete_with(recovery_root, || {}, |_| {}, tick)
     }
+    #[cfg(test)]
     fn delete_after(&self, recovery_root: &Path, before_claim: impl FnOnce()) -> Result<(), String> {
-        self.delete_with(recovery_root, before_claim, |_| {})
+        self.delete_with(recovery_root, before_claim, |_| {}, &mut || {})
     }
-    fn delete_with(&self, recovery_root: &Path, before_claim: impl FnOnce(), before_remove: impl FnOnce(&Path)) -> Result<(), String> {
+    fn delete_with(&self, recovery_root: &Path, before_claim: impl FnOnce(), before_remove: impl FnOnce(&Path),
+        tick: &mut dyn FnMut()) -> Result<(), String> {
         let tree = self.tree.as_ref().ok_or("Trash contents have not been reviewed.")?;
         self.with_claimed("Deletion", recovery_root, None, before_claim, |quarantine| {
             let claimed = identity(&fd_path(quarantine, OsStr::new("payload")))?;
@@ -441,7 +432,7 @@ impl Reviewed {
                 return Err("Trash contents changed; no deletion attempted.".into());
             }
             before_remove(&fd_path(quarantine, OsStr::new("payload")));
-            remove_tree(tree, quarantine, &claimed, &mut || {})
+            remove_tree(tree, quarantine, &claimed, tick)
         })
     }
     pub fn restore(&self, original: &Path, recovery_root: &Path) -> Result<(), String> {
@@ -846,7 +837,7 @@ mod tests {
         guard(&d, &path);
         let result = reviewed.delete_with(d.path(), || {}, |claimed| {
             std::fs::write(claimed.join("new-arrival"), "keep").unwrap();
-        });
+        }, &mut || {});
         assert!(result.is_err());
         assert_eq!(std::fs::read_to_string(path.join("new-arrival")).unwrap(), "keep");
         assert_eq!(std::fs::read_to_string(path.join("child")).unwrap(), "reviewed");

@@ -98,10 +98,7 @@ impl Flea {
                     Task::perform(sleep(Duration::from_millis(ms)), move |_| Message::DeviceTimer(which, generation))
                 }
                 devices::Effect::Message(text, alert) => self.show(text, alert),
-                devices::Effect::Opened(path) => {
-                    let effects = self.pane.open(path, None);
-                    self.run(effects)
-                }
+                devices::Effect::Opened(path) => self.open_dir(path),
             });
         }
         Task::batch(tasks)
@@ -133,10 +130,7 @@ impl Flea {
         self.rail.cursor = index;
         let Some(entry) = self.rail.entries.get(index) else { return Task::none() };
         let task = match rail::activate(entry) {
-            Activation::Open(path) => {
-                let effects = self.pane.open(path, None);
-                self.run(effects)
-            }
+            Activation::Open(path) => self.open_dir(path),
             Activation::Device(i) => {
                 let effects = self.devices.activate(i);
                 self.run_devices(effects)

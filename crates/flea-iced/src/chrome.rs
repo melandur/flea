@@ -113,6 +113,12 @@ impl Flea {
                 return Task::none();
             }
             _ if covered => return Task::none(),
+            // Pane.goBack, openParent and the mouse's back leave the Trash view rather than the folder
+            // under it, and every other act on the bar is for the listing the view was covering.
+            Act::Back | Act::MouseBack | Act::Up | Act::Search | Act::Filter | Act::Sort | Act::Mode(_) if self.trash.opened => {
+                let Some(left) = self.leave_trash() else { return Task::none() };
+                return if matches!(act, Act::Back | Act::MouseBack | Act::Up) { left } else { Task::batch([left, self.chrome_act(act)]) };
+            }
             Act::Back => self.pane.back(),
             Act::MouseBack => self.pane.mouse_back(),
             Act::Up => self.pane.up(),
@@ -191,9 +197,9 @@ impl Flea {
             return Task::none();
         }
         let Some((index, _)) = self.chrome.tap.take() else { return Task::none() };
-        let Some(c) = self.crumbs().into_iter().nth(index).filter(|c| !c.last) else { return Task::none() };
-        let effects = self.pane.open(c.path, None);
-        self.run(effects)
+        // The folder already listed is still somewhere to go while the Trash view covers it.
+        let Some(c) = self.crumbs().into_iter().nth(index).filter(|c| !c.last || self.trash.opened) else { return Task::none() };
+        self.open_dir(c.path)
     }
 
     // ChromeBar.startEdit: the line opens on the path with its trailing slash, so typing a child is
@@ -215,9 +221,8 @@ impl Flea {
         let typed = std::mem::take(&mut self.chrome.field);
         let target = pathbar::resolve(&typed, &self.pane.path, &home());
         self.close_path_edit();
-        if !target.is_empty() && target != self.pane.path {
-            let effects = self.pane.open(target, None);
-            return self.run(effects);
+        if !target.is_empty() && (target != self.pane.path || self.trash.opened) {
+            return self.open_dir(target);
         }
         if pathbar::refused(&typed) {
             return self.say("That URI names a file on another host, not a path on this machine.".into());
@@ -313,8 +318,9 @@ impl Flea {
         let rule = container(space().width(1).height(MARK - 1.0)).style(move |_| iced::widget::container::Style::default().background(iced::Color { a: 0.12, ..p2.foreground }));
         right = right.push(rule).push(self.chrome_button("sliders", true, p.foreground, Act::Settings));
         let left = row![
-            self.chrome_button("arrow-left", !self.pane.history.is_empty(), p.foreground, Act::Back),
-            self.chrome_button("arrow-up", crate::pane::parent(&self.pane.path).is_some(), p.foreground, Act::Up),
+            // Pane.canGoBack: an open Trash view is always somewhere to go back from.
+            self.chrome_button("arrow-left", self.trash.opened || !self.pane.history.is_empty(), p.foreground, Act::Back),
+            self.chrome_button("arrow-up", self.trash.opened || crate::pane::parent(&self.pane.path).is_some(), p.foreground, Act::Up),
         ]
         .spacing(4)
         .align_y(iced::Center);

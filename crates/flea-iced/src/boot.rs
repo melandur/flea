@@ -92,6 +92,8 @@ pub(crate) fn boot() -> (Flea, Task<Message>) {
         trash: Default::default(),
         omarchy_base: crate::settingspanel::base_size(),
         backend_key: 0,
+        trash_key: 0,
+        sweep_key: 0,
         side: 0,
         other: None,
         spawns: 0,

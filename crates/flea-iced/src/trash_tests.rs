@@ -132,6 +132,8 @@ fn closing_cancels_the_session_unless_an_operation_is_running() {
     let out = t.close();
     assert_eq!(sent(&out)[0]["clearSelection"], json!(true));
     assert!(out.contains(&Out::Closed));
+    // Its answer finds the view shut, so nothing is left in flight to grey the rail's Trash menu.
+    assert!(!t.busy() && !t.blocked());
     let mut t = opened(1);
     t.restore(true);
     let out = t.close();
@@ -148,4 +150,59 @@ fn the_dates_and_locations_read_as_the_board_draws_them() {
     assert_eq!(deleted("2026-09-08T10:00:00"), "2026-09-08 10:00");
     assert_eq!(deleted(""), "Unknown");
     assert_eq!(name("/home/u/a.txt"), "a.txt");
+}
+
+#[test]
+fn empty_trash_supersedes_the_size_count_and_the_counts_late_answer_is_dropped() {
+    let mut t = Trash { window_rows: 20, ..Default::default() };
+    let out = t.open("");
+    let summary = answer(&mut t, &out, json!({"total": 2, "start": 0, "rows": [item(0), item(1)], "present": []}));
+    assert!(t.busy() && !t.blocked(), "only the size count is in flight");
+    let out = t.prepare(true);
+    assert_eq!(sent(&out)[0]["op"], "prepare");
+    assert!(answer(&mut t, &summary, json!({"bytes": 20, "partial": false})).is_empty());
+    assert!(!t.bytes_ready);
+    answer(&mut t, &out, json!({"token": 4, "all": true, "count": 2, "bytes": 20}));
+    assert_eq!(t.confirmation.as_ref().map(|c| (c.all, c.count)), Some((true, 2)));
+}
+
+#[test]
+fn a_deletions_progress_is_held_until_its_answer_and_its_failures_until_the_next_action() {
+    let mut t = opened(2);
+    let out = t.prepare(true);
+    answer(&mut t, &out, json!({"token": 9, "all": true, "count": 2, "bytes": 20}));
+    t.confirmation.as_mut().unwrap().destructive = true;
+    let out = t.confirm_activate();
+    let id = sent(&out)[0]["id"].clone();
+    assert!(t.receive(&json!({"id": 1, "op": "deleteProgress", "ok": true, "done": 1, "total": 5})).is_empty());
+    assert_eq!(t.progress, None, "another request's progress is not this deletion's");
+    assert!(t.receive(&json!({"id": id, "op": "deleteProgress", "ok": true, "done": 3, "total": 5})).is_empty());
+    assert_eq!((t.pending(), t.progress), ("delete", Some((3, 5))));
+    let failures = json!([{"uri": "trash:///f1", "name": "f1", "identity": "id1", "error": "Permission denied"}]);
+    let relist = answer(&mut t, &out, json!({"done": 1, "failed": 1, "failures": failures}));
+    assert_eq!(t.progress, None);
+    assert_eq!(t.failures, ["f1 failed: Permission denied"]);
+    let summary = answer(&mut t, &relist, json!({"total": 1, "start": 0, "rows": [item(1)], "present": ["trash:///f1"]}));
+    answer(&mut t, &summary, json!({"bytes": 10, "partial": false}));
+    assert_eq!(t.failures.len(), 1, "a re-list keeps them in view");
+    t.prepare(false);
+    assert!(t.failures.is_empty());
+}
+
+#[test]
+fn a_backend_that_exits_under_a_deletion_frees_the_view_and_lists_again_with_recovery() {
+    let mut t = opened(2);
+    let out = t.prepare(true);
+    answer(&mut t, &out, json!({"token": 2, "all": true, "count": 2, "bytes": 20}));
+    t.confirmation.as_mut().unwrap().destructive = true;
+    t.confirm_activate();
+    assert_eq!(t.pending(), "delete");
+    let out = t.lost();
+    assert!(out.contains(&Out::Status("The Trash deletion was interrupted when its backend exited.".into(), true)));
+    let ask = &sent(&out)[0];
+    assert_eq!((ask["op"].as_str(), ask["recover"].as_bool()), (Some("list"), Some(true)));
+    assert_eq!(t.pending(), "list", "only the new listing is in flight");
+    let mut idle = opened(1);
+    idle.close();
+    assert!(idle.lost().is_empty(), "nothing was in flight to lose");
 }

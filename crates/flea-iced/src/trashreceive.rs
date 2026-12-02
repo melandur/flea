@@ -7,11 +7,19 @@ impl Trash {
     pub fn receive(&mut self, m: &Value) -> Vec<Out> {
         let op = m.get("op").and_then(Value::as_str).unwrap_or("");
         let id = m.get("id").and_then(Value::as_u64).unwrap_or(0);
+        let num = |k: &str| m.get(k).and_then(Value::as_u64).unwrap_or(0);
+        // The deletion in flight reports its progress ahead of its answer, which then clears it.
+        if op == "deleteProgress" {
+            if id == self.request_id && self.pending_op == "delete" {
+                self.progress = Some((num("done"), num("total")));
+            }
+            return vec![];
+        }
         if (!self.opened && !self.operation_active) || id != self.request_id || op != self.pending_op {
             return vec![];
         }
         self.pending_op.clear();
-        let num = |k: &str| m.get(k).and_then(Value::as_u64).unwrap_or(0);
+        self.progress = None;
         let flag = |k: &str| m.get(k).and_then(Value::as_bool).unwrap_or(false);
         if !flag("ok") {
             // A delete whose confirmation went stale is reviewed again rather than failed.
@@ -90,6 +98,7 @@ impl Trash {
                     .map(|f| format!("{} failed: {}", Some(s(f, "name")).filter(|n| !n.is_empty()).unwrap_or_else(|| s(f, "uri")), s(f, "error")))
                     .collect();
                 out.push(Out::Result(text, detail.join("\n"), failed > 0));
+                self.failures = detail;
                 out.extend(self.refresh());
                 self.operation_active = false;
             }
@@ -99,6 +108,27 @@ impl Trash {
             out.extend(self.source_changed());
         } else if !self.busy() {
             out.extend(self.ensure_window());
+        }
+        out
+    }
+
+    // The backend holding the request in flight exited, so nothing will answer it. An open view lists
+    // again with recovery, which puts back what a deletion cut short left in its quarantine.
+    pub fn lost(&mut self) -> Vec<Out> {
+        if !self.busy() {
+            return vec![];
+        }
+        let op = std::mem::take(&mut self.pending_op);
+        let operation = std::mem::replace(&mut self.operation_active, false);
+        (self.confirming, self.confirmation, self.progress) = (false, None, None);
+        let mut out = vec![];
+        if operation {
+            let what = if op == "delete" { "deletion" } else { "restore" };
+            out.push(Out::Status(format!("The Trash {what} was interrupted when its backend exited."), true));
+        }
+        if self.opened {
+            let rows = self.window_rows.max(1);
+            out.push(self.send("list", json!({"start": 0, "count": rows, "recover": true})));
         }
         out
     }

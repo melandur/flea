@@ -108,7 +108,11 @@ it does not delete any item. A completed attempt returns `deleted`, `failed`, `c
 `error`, and `remaining` absolute paths whose original identities survive. While it runs, the
 backend answers `{"t":"menuaction","id":4,"op":"deleteProgress","ok":true,"done":59,"total":202}`
 at most every 200 ms and once more on the last node, `done` counting nodes removed against the
-review's `nodes`; the terminal `delete` line still follows it. Results report partial
+review's `nodes`; the terminal `delete` line still follows it. The Trash view's
+`{"c":"trashbrowse","op":"delete","id":9,"token":3}` reports the same way since 2026-12-02, as
+`{"t":"trashbrowse","id":9,"op":"deleteProgress","ok":true,"done":4,"total":17}` counting every node
+of every reviewed item; a client that reads only the answer to the op it sent drops these lines
+unread. Results report partial
 completion rather than implying rollback. The caller can use the identity-checked batched
 `locate` form to select survivors after refreshing the listing.
 `close` expires the token and cancels pending work. An already claimed deletion root completes

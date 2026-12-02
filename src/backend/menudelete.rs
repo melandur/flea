@@ -159,6 +159,24 @@ mod tests {
         assert!(!folder.exists());
     }
 
+    // 2026-12-02: a Trash item whose empty subfolders root owned stayed in Trash on every Empty Trash,
+    // because a folder moves into the quarantine only with write permission on itself; rm took it.
+    #[test]
+    fn an_empty_folder_its_owner_cannot_write_is_removed_in_place() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = TestDir::new("menu-delete-locked");
+        let folder = d.dir("folder");
+        let locked = d.dir("folder/locked");
+        d.file("folder/a", "1");
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let review = Review::prepare(&[selected(&folder)], d.path(), &Cancellation::default()).unwrap();
+        let recovery = d.join("recovery");
+        deletion_sandbox(&d, &[&folder, &locked, &recovery]);
+        let result = review.delete(&recovery, &Cancellation::default()).unwrap();
+        assert!(result.contains(r#""deleted":1,"failed":0"#), "{result}");
+        assert!(!folder.exists());
+    }
+
     #[test]
     fn changed_descendants_and_cancelled_reviews_refuse_before_deletion() {
         let d = TestDir::new("menu-delete-refusal");

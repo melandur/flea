@@ -22,6 +22,10 @@ pub enum Out {
     Finished(i64, bool),
 }
 
+// The sweep's request ids start here, far above any the view will reach, so an answer to one can
+// never be read as the other's: both talk to the same trashbrowse session.
+const IDS: u64 = 1 << 40;
+
 #[derive(Debug, Default)]
 pub struct Sweep {
     id: u64,
@@ -50,7 +54,7 @@ impl Sweep {
     }
 
     fn send(&mut self, op: &str, mut fields: Value) -> Out {
-        self.id += 1;
+        self.id = self.id.max(IDS) + 1;
         fields["c"] = json!("trashbrowse");
         fields["op"] = json!(op);
         fields["id"] = json!(self.id);
@@ -73,7 +77,7 @@ impl Sweep {
             return vec![];
         }
         self.stage.clear();
-        self.id += 1;
+        self.id = self.id.max(IDS) + 1;
         vec![Out::Send(json!({"c": "trashbrowse", "op": "cancel", "id": self.id, "clearSelection": true}))]
     }
 
@@ -154,6 +158,9 @@ mod tests {
         let cancel = s.stop();
         assert!(matches!(&cancel[..], [Out::Send(v)] if v["op"] == "cancel" && v["clearSelection"] == true));
         assert!(!s.sweeping());
+        // Its ids never meet the view's, which count up from 1 against the same session.
+        let ids: Vec<u64> = out.iter().chain(&cancel).map(|o| match o { Out::Send(v) => v["id"].as_u64().unwrap(), _ => 0 }).collect();
+        assert_eq!(ids, [IDS + 1, IDS + 2]);
     }
 
     #[test]

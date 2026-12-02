@@ -100,6 +100,10 @@ pub struct Trash {
     // The token the last prepare answered; a re-prepare names it, so the backend keeps that URI set.
     confirming_token: u64,
     pub confirmation: Option<Confirm>,
+    // A deletion's nodes removed of its total, from the backend's deleteProgress lines.
+    pub progress: Option<(u64, u64)>,
+    // What the last restore or deletion could not do, one line an item, drawn until the next action.
+    pub failures: Vec<String>,
     // The rows the list shows, and how far it is scrolled, in rows; the window follows them.
     pub window_rows: usize,
     pub top: usize,
@@ -111,8 +115,18 @@ impl Trash {
         !self.pending_op.is_empty()
     }
 
+    // Busy with something an action must wait for. The size count only decorates the strip, so a
+    // restore or a deletion supersedes it: the backend cancels it, and its answer is dropped.
+    pub fn blocked(&self) -> bool {
+        self.busy() && self.pending_op != "summary"
+    }
+
     pub fn confirming(&self) -> bool {
         self.confirming
+    }
+
+    pub fn pending(&self) -> &str {
+        &self.pending_op
     }
 
     // TrashHost's Loader once active: a window whose view was ever opened never sweeps.
@@ -151,6 +165,7 @@ impl Trash {
         let mut out = vec![];
         if !self.operation_active {
             out.push(self.send("cancel", json!({"clearSelection": true})));
+            self.pending_op.clear(); // its answer finds the view shut and is never read
         }
         out.push(Out::Closed);
         out
@@ -291,10 +306,11 @@ impl Trash {
     }
 
     pub fn restore(&mut self, all: bool) -> Vec<Out> {
-        if self.busy() || if all { self.total == 0 } else { self.selected_count() == 0 } {
+        if self.blocked() || if all { self.total == 0 } else { self.selected_count() == 0 } {
             return vec![];
         }
         self.confirming = false;
+        self.failures.clear();
         let uris = self.selected_uris();
         let token = if !all && self.all_selected { self.selection_token } else { 0 };
         let exclude = if all { vec![] } else { self.excluded_uris() };
@@ -303,10 +319,11 @@ impl Trash {
     }
 
     pub fn prepare(&mut self, all: bool) -> Vec<Out> {
-        if self.busy() || if all { self.total == 0 } else { self.selected_count() == 0 } {
+        if self.blocked() || if all { self.total == 0 } else { self.selected_count() == 0 } {
             return vec![];
         }
         self.confirming = true;
+        self.failures.clear();
         self.confirming_token = 0;
         let uris = self.selected_uris();
         let token = if !all && self.all_selected { self.selection_token } else { 0 };

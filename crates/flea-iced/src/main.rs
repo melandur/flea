@@ -134,6 +134,10 @@ struct Flea {
     pane: Pane,
     backend: Option<Arc<Backend>>,
     backend_key: u64,
+    // The backends the Trash view's and the sweep's last requests went to: each reads answers from
+    // its own alone, so neither takes the other's, nor one from a pane its requests never reached.
+    trash_key: u64,
+    sweep_key: u64,
     side: u8,
     other: Option<split::Slot>,
     spawns: u64,
@@ -254,6 +258,7 @@ impl Flea {
                 match code {
                     Some(0) => Task::none(),
                     // 3 is a directory the opener refuses to hand on: the pane that asked navigates.
+                    Some(3) if side == self.side => self.open_dir(path),
                     Some(3) => self.with_side(side, |f| {
                         let effects = f.pane.open(path, None);
                         f.run(effects)

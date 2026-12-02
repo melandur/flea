@@ -5,13 +5,18 @@ use crate::backend::trashmanifest::{Cancellation, Manifest};
 use crate::json::{escape, field_bool, field_str, field_str_array, field_usize};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::process::Command;
 use std::sync::mpsc::{channel, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
+mod gio;
+use gio::{detail, list};
+#[cfg(test)]
+use gio::{attribute, parse_list};
+
 const SUMMARY_BUDGET_MS: u64 = 2000;
-const GIO_TIMEOUT: &str = "10s";
+// menu_actions.rs's own interval, so both deletions speak at one pace.
+const PROGRESS_MS: u64 = 200;
 const STALE_CONFIRMATION: &str = "Trash changed; review a fresh confirmation.";
 
 #[derive(Clone, Debug, PartialEq)]
@@ -48,11 +53,13 @@ struct Session {
     next_token: usize,
     cancellation: Cancellation,
     scratch: PathBuf,
+    // Where a deletion's progress lines go between its request and its answer; none under test.
+    replies: Option<Sender<OpMsg>>,
 }
 impl Default for Session {
     fn default() -> Self {
         Self { items: Vec::new(), confirmation: None, selection: None, next_token: 0,
-            cancellation: Cancellation::default(), scratch: std::env::temp_dir() }
+            cancellation: Cancellation::default(), scratch: std::env::temp_dir(), replies: None }
     }
 }
 
@@ -64,7 +71,7 @@ impl TrashBrowser {
     pub fn new(replies: Sender<OpMsg>) -> Self {
         let (tx, rx) = channel::<(String, Cancellation)>();
         thread::spawn(move || {
-            let mut session = Session::default();
+            let mut session = Session { replies: Some(replies.clone()), ..Session::default() };
             for (request, cancellation) in rx {
                 session.cancellation = cancellation;
                 let line = session.handle(&request);
@@ -81,100 +88,6 @@ impl Drop for TrashBrowser {
     fn drop(&mut self) { self.cancellation.next(); }
 }
 
-fn gio(args: &[&str]) -> Result<String, String> {
-    let output = Command::new("timeout")
-        .env("LC_ALL", "C")
-        .args(["--kill-after=1s", GIO_TIMEOUT, "gio"])
-        .args(args)
-        .output()
-        .map_err(|e| format!("Could not run the Trash helper: {}", e))?;
-    if !output.status.success() {
-        if matches!(output.status.code(), Some(124 | 137)) {
-            return Err("The GIO Trash request timed out.".into());
-        }
-        return Err(String::from_utf8_lossy(&output.stderr)
-            .lines()
-            .last()
-            .unwrap_or("gio failed")
-            .to_string());
-    }
-    String::from_utf8(output.stdout).map_err(|_| "GIO returned invalid text.".into())
-}
-
-// Sample input: "trash:///a.txt\t/home/gm/a.txt\n"; malformed framing must not silently lose an item.
-fn parse_list(text: &str) -> Result<Vec<Item>, String> {
-    let mut items = Vec::new();
-    for line in text.lines() {
-        let (uri, original) = line
-            .split_once('\t')
-            .ok_or("GIO returned an unreadable Trash listing.")?;
-        if !uri.starts_with("trash:///")
-            || uri.len() <= "trash:///".len()
-            || !original.starts_with('/')
-        {
-            return Err("GIO returned an invalid Trash identity.".into());
-        }
-        items.push(Item {
-            uri: uri.into(),
-            original: original.into(),
-        });
-    }
-    items.sort_by(|a, b| a.uri.cmp(&b.uri));
-    if items.windows(2).any(|pair| pair[0].uri == pair[1].uri) {
-        return Err("GIO returned duplicate Trash identities.".into());
-    }
-    Ok(items)
-}
-fn list() -> Result<Vec<Item>, String> {
-    parse_list(&gio(&["trash", "--list"])?)
-}
-
-// Sample input, gio info: "  standard::size: 123\n  trash::deletion-date: 2026-09-08T10:00:00".
-fn attribute<'a>(text: &'a str, name: &str) -> Option<&'a str> {
-    text.lines().find_map(|line| {
-        line.trim_start()
-            .strip_prefix(name)
-            .and_then(|rest| rest.strip_prefix(": "))
-    })
-}
-fn detail(item: &Item) -> Result<Detail, String> {
-    let text = gio(&["info", "--nofollow-symlinks", "--attributes=standard::size,standard::type,trash::deletion-date,id::file,id::filesystem,standard::icon,standard::target-uri", &item.uri])?;
-    let size = attribute(&text, "standard::size")
-        .and_then(|s| s.parse().ok())
-        .ok_or("GIO did not report Trash item size.")?;
-    let identity = match (
-        attribute(&text, "id::filesystem"),
-        attribute(&text, "id::file"),
-    ) {
-        (Some(fs), Some(file)) if !fs.is_empty() && !file.is_empty() => format!("{}:{}", fs, file),
-        _ => String::new(),
-    };
-    let backing = attribute(&text, "standard::target-uri")
-        .and_then(|uri| uri.strip_prefix("file://"))
-        .and_then(|path| {
-            Reviewed::inspect(
-                PathBuf::from(crate::paths::percent_decode(path)),
-                attribute(&text, "id::file").unwrap_or(""),
-            )
-            .ok()
-        });
-    Ok(Detail {
-        backing,
-        item: item.clone(),
-        size,
-        deleted: attribute(&text, "trash::deletion-date")
-            .unwrap_or("")
-            .into(),
-        identity,
-        directory: attribute(&text, "standard::type") == Some("2"),
-        icon: attribute(&text, "standard::icon")
-            .unwrap_or("")
-            .split(", ")
-            .next()
-            .unwrap_or("")
-            .into(),
-    })
-}
 fn row(item: &Detail) -> String {
     format!(
         r#"{{"uri":"{}","original":"{}","size":{},"deleted":"{}","directory":{},"icon":"{}","identity":"{}"}}"#,
@@ -300,16 +213,13 @@ impl Session {
                 if !self.valid(field_usize(line, "token").unwrap_or(0))? {
                     return Err(STALE_CONFIRMATION.into());
                 }
-                let confirmation = self
-                    .confirmation
-                    .take()
-                    .ok_or("Trash confirmation expired.")?;
-                let mut done = 0;
-                let mut failures = Vec::new();
-                let mut offset = 0;
+                let confirmation = self.confirmation.take().ok_or("Trash confirmation expired.")?;
+                let mut tick = self.progress(line, &confirmation.trees)?;
+                let (mut done, mut failures, mut offset) = (0, Vec::new(), 0);
                 while let Some(bytes) = confirmation.items.records().next(&mut offset)? {
                     let item = load_detail(&record_text(bytes)?, &confirmation.trees)?;
-                    match item.backing.as_ref().ok_or("Trash backing identity is unavailable.".to_string()).and_then(|reviewed| reviewed.delete(&crate::backend::trashdelete::recovery_root()?)) {
+                    match item.backing.as_ref().ok_or("Trash backing identity is unavailable.".to_string())
+                        .and_then(|reviewed| reviewed.delete_counting(&crate::backend::trashdelete::recovery_root()?, &mut tick)) {
                         Ok(()) => done += 1,
                         Err(error) => failures.push(failure(&item.item, &surviving_identity(&item), &error)),
                     }
@@ -324,13 +234,25 @@ impl Session {
             _ => Err("Unknown Trash request.".into()),
         }
     }
+    // A deletion's progress over every reviewed node, at most every PROGRESS_MS and once on the
+    // last, as the menu's deletion reports it; the answer that follows clears it.
+    fn progress(&self, line: &str, trees: &Manifest) -> Result<impl FnMut(), String> {
+        let (id, mut offset, mut total) = (field_usize(line, "id").unwrap_or(0), 0, 0u64);
+        while trees.records().next(&mut offset)?.is_some() { total += 1; }
+        let (replies, mut removed, mut last) = (self.replies.clone(), 0u64, Instant::now());
+        Ok(move || {
+            removed += 1;
+            if last.elapsed() >= Duration::from_millis(PROGRESS_MS) || removed == total {
+                last = Instant::now();
+                let line = format!(r#"{{"t":"trashbrowse","id":{id},"op":"deleteProgress","ok":true,"done":{removed},"total":{total}}}"#);
+                if let Some(replies) = &replies { let _ = replies.send(OpMsg::Meta { line }); }
+            }
+        })
+    }
     fn window(&mut self, start: usize, count: usize) -> Result<String, String> {
         let start = start.min(self.items.len().saturating_sub(1));
-        let mut rows = Vec::new();
-        for item in self.items.iter().skip(start).take(count.min(350)) {
-            self.cancellation.check()?;
-            rows.push(detail(item)?);
-        }
+        let end = self.items.len().min(start.saturating_add(count.min(350)));
+        let rows = gio::details(&self.items[start.min(end)..end], &self.cancellation)?;
         let visible: HashMap<_, _> = rows.iter().map(|item| (&item.item.uri, item)).collect();
         let mut members = HashSet::new();
         let mut selected_count = 0;
@@ -366,21 +288,18 @@ impl Session {
         self.selection = None;
         self.items = list()?;
         let mut records = Manifest::new(&self.scratch)?;
-        for item in &self.items {
-            self.cancellation.check()?;
-            let current = detail(item)?;
-            if current.identity.is_empty() || current.backing.is_none() {
-                return Err("The Trash provider did not report stable item identities; selection is unavailable.".into());
+        for chunk in self.items.chunks(gio::CHUNK) {
+            for current in gio::details(chunk, &self.cancellation)? {
+                if current.identity.is_empty() || current.backing.is_none() {
+                    return Err("The Trash provider did not report stable item identities; selection is unavailable.".into());
+                }
+                records.append(row(&current).as_bytes())?;
             }
-            records.append(row(&current).as_bytes())?;
         }
         if list()? != self.items { return Err("Trash changed while selecting its contents; select again.".into()); }
-        let mut offset = 0;
-        while let Some(bytes) = records.records().next(&mut offset)? {
-            self.cancellation.check()?;
-            let text = record_text(bytes)?;
-            require_selected_identity(&detail(&record_item(&text)?)?, &field_str(&text, "identity").unwrap_or_default())?;
-        }
+        gio::each_detailed(&records.records(), &self.cancellation, |text, current| {
+            require_selected_identity(&current, &field_str(text, "identity").unwrap_or_default()).map(|_| true)
+        })?;
         self.next_token += 1;
         self.selection = Some(Selection { token: self.next_token, items: records });
         Ok(format!(r#""selectionToken":{},"selectionCount":{}"#, self.next_token, self.items.len()))
@@ -389,23 +308,23 @@ impl Session {
         let deadline = Instant::now() + Duration::from_millis(SUMMARY_BUDGET_MS);
         let mut bytes = 0u64;
         let mut partial = false;
-        for item in &self.items {
-            self.cancellation.check()?;
+        'chunks: for chunk in self.items.chunks(gio::CHUNK) {
             if Instant::now() >= deadline {
                 partial = true;
                 break;
             }
-            let detail = detail(item)?;
-            match detail.backing {
-                Some(backing) => {
-                    let size = backing.bytes(deadline);
-                    bytes += size.bytes;
-                    partial |= size.partial;
+            for detail in gio::details(chunk, &self.cancellation)? {
+                self.cancellation.check()?;
+                if Instant::now() >= deadline {
+                    partial = true;
+                    break 'chunks;
                 }
-                None => {
-                    bytes += detail.size;
-                    partial |= detail.directory;
-                }
+                let (size, cut) = match detail.backing {
+                    Some(backing) => { let size = backing.bytes(deadline); (size.bytes, size.partial) }
+                    None => (detail.size, detail.directory),
+                };
+                bytes += size;
+                partial |= cut;
             }
         }
         Ok(format!(r#""bytes":{},"partial":{}"#, bytes, partial))
@@ -480,29 +399,28 @@ impl Session {
         } else { self.targets(line)? };
         let mut items = Manifest::new(&self.scratch)?;
         let mut trees = Manifest::new(&self.scratch)?;
-        let mut cursor = 0;
-        let mut count = 0;
-        let mut bytes = 0u64;
-        while let Some(record) = targets.records().next(&mut cursor)? {
-            self.cancellation.check()?;
-            let text = record_text(record)?;
-            let mut current = detail(&record_item(&text)?)?;
+        let (mut count, mut bytes) = (0, 0u64);
+        let (scratch, cancel) = (&self.scratch, &self.cancellation);
+        gio::each_detailed(&targets.records(), cancel, |text, mut current| {
             if !all && refresh_token == 0 {
-                require_selected_identity(&current, &field_str(&text, "identity").unwrap_or_default())?;
+                require_selected_identity(&current, &field_str(text, "identity").unwrap_or_default())?;
             }
             if current.identity.is_empty() { return Err("The Trash provider did not report a stable item identity.".into()); }
             let size = current.backing.as_mut().ok_or("Trash backing identity is unavailable; deletion is unavailable.")?
-                .snapshot(&mut trees, &self.scratch, &self.cancellation)?;
+                .snapshot(&mut trees, scratch, cancel)?;
             bytes = bytes.checked_add(size).ok_or("Trash byte total exceeds the supported range.")?;
             items.append(save_detail(&current)?.as_bytes())?;
             count += 1;
+            Ok(true)
+        })?;
+        // Each snapshot already walked its tree twice and held it unchanged, so the whole of valid()
+        // here would only walk every tree a third time before the card could show; only the listing
+        // is read again. The open card's check and the delete's own valid() still review everything.
+        if list()? != self.items {
+            return Err("Trash changed while reviewing its contents; try the action again.".into());
         }
         self.next_token += 1;
         self.confirmation = Some(Confirmation { token: self.next_token, items, trees, listing: self.items.clone(), targets, all });
-        if !self.valid(self.next_token)? {
-            self.confirmation = None;
-            return Err("Trash changed while reviewing its contents; try the action again.".into());
-        }
         Ok(format!(r#""token":{},"all":{},"count":{},"bytes":{},"partial":false"#,
             self.next_token, field_bool(line, "emptyTrash"), count, bytes))
     }
@@ -512,16 +430,11 @@ impl Session {
             _ => return Ok(false),
         };
         if list()? != confirmation.listing { return Ok(false); }
-        let mut cursor = 0;
-        while let Some(bytes) = confirmation.items.records().next(&mut cursor)? {
-            self.cancellation.check()?;
-            let old = load_detail(&record_text(bytes)?, &confirmation.trees)?;
+        gio::each_detailed(&confirmation.items.records(), &self.cancellation, |text, current| {
+            let old = load_detail(text, &confirmation.trees)?;
             let Some(backing) = old.backing.as_ref() else { return Ok(false); };
-            if !backing.contents_unchanged(&self.cancellation)? { return Ok(false); }
-            let current = detail(&old.item)?;
-            if require_selected_identity(&current, &selection_identity(&old)).is_err() { return Ok(false); }
-        }
-        Ok(true)
+            Ok(backing.contents_unchanged(&self.cancellation)? && require_selected_identity(&current, &selection_identity(&old)).is_ok())
+        })
     }
     fn restore(&mut self, line: &str) -> Result<String, String> {
         if field_bool(line, "all") { self.items = list()?; }
@@ -639,6 +552,18 @@ mod tests {
         assert_eq!(field_str(&message, "identity").unwrap(), "held-identity");
         assert_eq!(field_str(&message, "name").unwrap(), "a");
         assert_eq!(field_str(&message, "error").unwrap(), "Permission denied");
+    }
+    #[test]
+    fn a_deletion_reports_its_progress_on_the_wire_and_always_its_last_node() {
+        let d = crate::backend::testdir::TestDir::new("trash-delete-progress");
+        let mut trees = Manifest::new(d.path()).unwrap();
+        for node in [b"root", b"kid1", b"kid2"] { trees.append(node).unwrap(); }
+        let (tx, rx) = channel();
+        let session = Session { replies: Some(tx), ..Session::default() };
+        let mut tick = session.progress(r#"{"op":"delete","id":12}"#, &trees).unwrap();
+        for _ in 0..3 { tick(); }
+        let lines: Vec<String> = rx.try_iter().map(|m| match m { OpMsg::Meta { line } => line, _ => panic!("a meta line") }).collect();
+        assert_eq!(lines, [r#"{"t":"trashbrowse","id":12,"op":"deleteProgress","ok":true,"done":3,"total":3}"#], "inside the interval only the last speaks");
     }
     #[test]
     fn expired_confirmation_never_reaches_provider() {

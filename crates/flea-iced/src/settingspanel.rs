@@ -169,10 +169,7 @@ impl Flea {
             Kind::Favourite => {
                 let fav = doc.pointer(&format!("/places/favourites/{}", r.id.trim_start_matches("favourite:"))).cloned();
                 let path = fav.and_then(|f| f.get("path").and_then(Value::as_str).map(String::from)).unwrap_or_default();
-                return if path.contains("://") && !path.starts_with("file://") { self.open_remote(&path, &r.label) } else {
-                    let effects = self.pane.open(path, None);
-                    self.run(effects)
-                };
+                return if path.contains("://") && !path.starts_with("file://") { self.open_remote(&path, &r.label) } else { self.open_dir(path) };
             }
             Kind::OpenRule => return self.open_card(&r.label, &r.caption),
             Kind::Group => {

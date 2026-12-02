@@ -251,7 +251,7 @@ impl Flea {
     // `total` is the view's own count inside it and the monitor's from the rail, as TrashHost has it.
     pub(crate) fn open_trash_menu(&mut self, kind: Kind, x: Option<f32>, y: f32, total: usize) -> Task<Message> {
         self.close_menu();
-        let items = menu::trash_entries(kind, total, self.trash.busy(), &self.effective_hidden());
+        let items = menu::trash_entries(kind, total, self.trash.blocked(), &self.effective_hidden());
         let Some(cursor) = menu::first(&items) else { return Task::none() };
         let (x0, width) = self.pane_box();
         let window_h = self.window_h;

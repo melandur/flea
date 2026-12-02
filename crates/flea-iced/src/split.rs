@@ -105,6 +105,11 @@ impl Flea {
     // hands the keyboard to the pane that just appeared (2026-09-18); leaving puts it back on the
     // primary, the only pane left.
     pub(crate) fn toggle_split(&mut self) -> Task<Message> {
+        // Leaving quits the second pane's backend, which would cut short a Trash deletion running there.
+        let quits = if self.side != 0 { self.backend_key } else { self.other.as_ref().map_or(0, |o| o.key) };
+        if self.dual() && quits == self.trash_key && matches!(self.trash.pending(), "delete" | "restore") {
+            return self.say("Wait for the Trash to finish first.".into());
+        }
         self.rail.focused = false;
         if self.dual() {
             if self.side != 0 {
@@ -147,8 +152,14 @@ impl Flea {
         if !self.dual() {
             return Task::none();
         }
+        // The Trash view covers the focused pane, so the focus leaves it rather than carrying it over.
+        // A click past an open card cancels it, as one on its backdrop does: a refusal here would let
+        // the click that asked land on the hidden pane instead (RowPressed taps after focusing).
+        let outs = self.trash.confirm_cancel();
+        let cancelled = self.run_trash(outs);
+        let left = self.leave_trash().unwrap_or_else(Task::none);
         self.swap_other();
-        self.save_focus()
+        Task::batch([cancelled, left, self.save_focus()])
     }
 
     // A click in the unfocused pane focuses it before the click lands.
@@ -207,7 +218,9 @@ impl Flea {
             Event::Reply(Reply::MenuAction(v)) => self.with_key(key, |f| f.menuaction_reply(&v)),
             Event::Reply(Reply::Job(v)) => self.with_key(key, |f| f.job_reply(&v)),
             Event::Reply(Reply::Permissions(v)) => self.with_key(key, |f| f.action_reply(&v, true)),
-            Event::Reply(Reply::Trash(v)) if key == self.backend_key => self.trash_reply(&v),
+            // Read from the backend the request went to, focused or not: a deletion keeps answering
+            // from it after a click focuses the other pane.
+            Event::Reply(Reply::Trash(v)) => self.trash_reply(key, &v),
             Event::Reply(Reply::Meta(meta)) if key == self.backend_key => {
                 self.meta_answered(meta);
                 Task::none()
@@ -222,11 +235,12 @@ impl Flea {
                     self.quit_keys.retain(|k| *k != key);
                     return if self.quit_keys.is_empty() { iced::exit() } else { Task::none() };
                 }
+                let lost = self.trash_lost(key);
                 // A second pane's child quitting because the split was left says nothing.
                 let mine = key == self.backend_key;
                 let theirs = self.other.as_ref().is_some_and(|o| o.key == key);
                 if !mine && !theirs {
-                    return Task::none();
+                    return lost;
                 }
                 if mine {
                     self.backend = None;
@@ -234,7 +248,7 @@ impl Flea {
                     o.backend = None;
                 }
                 let code = code.map(|c| c.to_string()).unwrap_or_else(|| "a signal".into());
-                self.say(format!("The backend exited with code {code}."))
+                Task::batch([lost, self.say(format!("The backend exited with code {code}."))])
             }
         }
     }

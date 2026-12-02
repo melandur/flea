@@ -119,13 +119,15 @@ impl Flea {
                 network::Effect::Opened(path) => {
                     // The browser stays up while a slow share mounts and goes once there is a folder.
                     self.share_browser = None;
-                    let effects = self.pane.open(path, None);
-                    self.run(effects)
+                    self.open_dir(path)
                 }
-                network::Effect::SharesListed { base, label, names } => {
-                    self.share_browser = Some(ShareBrowser { base, label, names, cursor: 0 });
-                    Task::none()
-                }
+                network::Effect::SharesListed { base, label, names } => match self.leave_trash() {
+                    Some(left) => {
+                        self.share_browser = Some(ShareBrowser { base, label, names, cursor: 0 });
+                        left
+                    }
+                    None => self.say(crate::trashshell::CARD_HOLDS.into()),
+                },
             });
         }
         Task::batch(tasks)

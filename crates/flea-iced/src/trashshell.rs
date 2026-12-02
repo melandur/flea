@@ -14,6 +14,8 @@ use crate::trashwatch::Watch;
 use crate::sleep;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+pub(crate) const CARD_HOLDS: &str = "Answer the Trash confirmation first.";
+
 fn now_ms() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
 }
@@ -23,7 +25,10 @@ impl Flea {
         let mut tasks = vec![];
         for out in outs {
             tasks.push(match out {
-                Out::Send(v) => self.run(vec![crate::pane::Effect::Send(Request::Json(v))]),
+                Out::Send(v) => {
+                    self.trash_key = self.backend_key;
+                    self.run(vec![crate::pane::Effect::Send(Request::Json(v))])
+                }
                 Out::Status(text, alert) => self.show(text, alert),
                 // The status bar here holds one line, so a failure's detail rides after its headline.
                 Out::Result(headline, detail, error) => {
@@ -38,6 +43,31 @@ impl Flea {
             });
         }
         Task::batch(tasks)
+    }
+
+    // Pane.open's first step: going anywhere else closes the Trash view over the pane, and the keyboard
+    // stays where it was. An open confirmation card holds the view, so None refuses the move; a
+    // review still being prepared is cancelled with the view, as Back cancels it.
+    pub(crate) fn leave_trash(&mut self) -> Option<Task<Message>> {
+        if self.trash.confirmation.is_some() {
+            return None;
+        }
+        if !self.trash.opened {
+            return Some(Task::none());
+        }
+        let rail = self.rail.focused;
+        let outs = self.trash.close();
+        let left = self.run_trash(outs);
+        self.rail.focused = rail;
+        Some(left)
+    }
+
+    // A folder opened from outside the listing: a rail row, a place menu, a crumb, the address line,
+    // or a mount finishing; one the card refuses says why, since a mount may have taken a while.
+    pub(crate) fn open_dir(&mut self, path: String) -> Task<Message> {
+        let Some(left) = self.leave_trash() else { return self.say(CARD_HOLDS.into()) };
+        let effects = self.pane.open(path, None);
+        Task::batch([left, self.run(effects)])
     }
 
     // TrashHost.open: the overlay preview, the share browser and the selection all give way to it.
@@ -136,6 +166,7 @@ impl Flea {
             }
             Msg::Settled(_) => vec![],
             Msg::SweepDue => {
+                self.sweep_key = self.backend_key;
                 let outs = self.trash.sweep.start(self.prefs.trash_auto_empty, self.prefs.trash_swept_on, self.trash.used(), now_ms());
                 return self.run_sweep(outs);
             }
@@ -143,13 +174,31 @@ impl Flea {
         self.run_trash(outs)
     }
 
-    pub(crate) fn trash_reply(&mut self, v: &serde_json::Value) -> Task<Message> {
+    pub(crate) fn trash_reply(&mut self, key: u64, v: &serde_json::Value) -> Task<Message> {
         // Every reply while a sweep is in flight is the sweep's: the view cannot be open then.
         if self.trash.sweep.sweeping() {
+            if key != self.sweep_key {
+                return Task::none();
+            }
             let outs = self.trash.sweep.receive(v, now_ms());
             return self.run_sweep(outs);
         }
+        if key != self.trash_key {
+            return Task::none();
+        }
         let outs = self.trash.receive(v);
+        self.run_trash(outs)
+    }
+
+    // A backend exited: what the Trash view or the sweep had sent it will never be answered.
+    pub(crate) fn trash_lost(&mut self, key: u64) -> Task<Message> {
+        if key == self.sweep_key {
+            let _ = self.trash.sweep.stop(); // its cancel has nowhere left to go
+        }
+        if key != self.trash_key {
+            return Task::none();
+        }
+        let outs = self.trash.lost();
         self.run_trash(outs)
     }
 
@@ -157,7 +206,7 @@ impl Flea {
         let mut tasks = vec![];
         for out in outs {
             tasks.push(match out {
-                trashsweep::Out::Send(v) => self.run(vec![crate::pane::Effect::Send(Request::Json(v))]),
+                trashsweep::Out::Send(v) => self.with_key(self.sweep_key, |f| f.run(vec![crate::pane::Effect::Send(Request::Json(v))])),
                 trashsweep::Out::Finished(day, changed) => {
                     self.prefs.trash_swept_on = day;
                     let bin = crate::backend::binary();

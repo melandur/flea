@@ -37,8 +37,14 @@ impl Flea {
         let p = self.palette;
         let t = &self.trash;
         let size = if t.bytes_ready { format!(" · {}{}", if t.bytes_partial { "≥ " } else { "" }, format::size(t.total_bytes)) } else { String::new() };
-        let count = format!("{} {}{size}", t.total, if t.total == 1 { "item" } else { "items" });
-        let empty_ok = t.total > 0 && !t.busy();
+        // An operation in flight says so where the count stands, a deletion with the nodes it removed.
+        let count = match (t.pending(), t.progress) {
+            ("delete", Some((done, total))) if total > 1 => format!("Deleting · {done} of {total} files and folders"),
+            ("delete", _) => "Deleting…".to_string(),
+            ("restore", _) => "Restoring…".to_string(),
+            _ => format!("{} {}{size}", t.total, if t.total == 1 { "item" } else { "items" }),
+        };
+        let empty_ok = t.total > 0 && !t.blocked();
         let empty = button(text("Empty Trash").size(CAPTION).color(if empty_ok { p.error } else { Color { a: 0.4, ..p.muted } }))
             .on_press_maybe(empty_ok.then_some(Message::Trash(Msg::Empty)))
             .padding([4.0, 8.0])
@@ -82,7 +88,19 @@ impl Flea {
         } else {
             self.trash_listing()
         };
-        let page = container(column![strip, hairline(), header, hairline(), body]).width(Length::Fill).height(Length::Fill).style(move |_| container::Style::default().background(p.background));
+        // What the last operation could not do stays in view until the next one, the status bar's one
+        // line being too short for a reason: three items at most, and how many more.
+        const SHOWN: usize = 3;
+        let mut failed = column![].spacing(2).padding([6.0, PAD_X]);
+        for line in t.failures.iter().take(SHOWN) {
+            failed = failed.push(text(line.clone()).size(CAPTION).color(p.error));
+        }
+        if t.failures.len() > SHOWN {
+            failed = failed.push(text(format!("and {} more", t.failures.len() - SHOWN)).size(CAPTION).color(p.error));
+        }
+        // Drawn under the listing, so the rows keep the places the row menu is raised at.
+        let failed: Element<'_, Message> = if t.failures.is_empty() { space().height(0).into() } else { column![hairline(), failed].into() };
+        let page = container(column![strip, hairline(), header, hairline(), body, failed]).width(Length::Fill).height(Length::Fill).style(move |_| container::Style::default().background(p.background));
         match &t.confirmation {
             Some(c) => stack![page, self.trash_confirm(c)].into(),
             None => page.into(),
