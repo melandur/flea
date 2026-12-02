@@ -24,7 +24,7 @@ headless="js keymap-gen charts budget signalarity empty-state sandbox capability
 # iced-headless starts its own private headless sway and a private session bus, so it needs no
 # display and takes nothing from the operator's: it runs wherever its tools are installed, last
 # because it is the slow one (about ten minutes), and is named below where they are not.
-iced_tools="sway swaymsg wtype grim jq wl-paste magick gst-launch-1.0 dbus-daemon"
+iced_tools="sway swaymsg wtype grim jq wl-paste wl-copy magick gst-launch-1.0 dbus-daemon"
 iced_missing=""
 for tool in $iced_tools; do command -v "$tool" > /dev/null || iced_missing="$iced_missing $tool"; done
 iced_reason=""

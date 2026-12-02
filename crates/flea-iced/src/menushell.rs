@@ -300,7 +300,7 @@ impl Flea {
             "newFolder" => self.pane.new_folder(),
             "cut" => self.pane.copy(true),
             "copy" => self.pane.copy(false),
-            "paste" => self.pane.paste(),
+            "paste" => return self.paste(),
             "duplicate" => self.pane.duplicate(),
             "rename" => self.pane.start_rename(),
             "selectAll" => self.pane.select_all(),

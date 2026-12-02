@@ -80,6 +80,7 @@ impl Flea {
                 };
                 Task::batch([armed, sent])
             }
+            dnd::Event::SelectionLost => self.selection_lost(),
             dnd::Event::Ended => {
                 if self.drag.as_ref().is_some_and(|d| d.lift.own && d.platform) {
                     self.drag = None;

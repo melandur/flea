@@ -76,6 +76,8 @@ pub enum Message {
     Saved(bool),
     CloseRequested,
     QuitDeadline,
+    // Another client's files read off the seat's selection for a Ctrl+V: cut or not, and their URIs.
+    SystemPaste(Option<(bool, Vec<String>)>),
     Menu(menushell::Msg),
     Action(cardshell::Msg),
     Job(jobkeys::Msg),

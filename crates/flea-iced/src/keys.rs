@@ -182,7 +182,7 @@ impl Flea {
             (Key::Character("h"), true) => self.pane.toggle_hidden(),
             (Key::Character("c"), true) => self.pane.copy(false),
             (Key::Character("x"), true) => self.pane.copy(true),
-            (Key::Character("v"), true) => self.pane.paste(),
+            (Key::Character("v"), true) => return self.paste(),
             (Key::Character("z"), true) => self.pane.undo(),
             (Key::Character("a"), true) => self.pane.select_all(),
             (Key::Character("n"), true) => self.pane.new_folder(),

@@ -226,7 +226,11 @@ impl Flea {
                 Task::none()
             }
             Event::Reply(reply) => self.with_key(key, |f| {
+                // A copy that resolved, or a cut that was spent, reaches the seat's clipboard too.
+                let resolved = matches!(reply, Reply::Paths { .. }) && f.pane.ops.clip_pending.is_some();
+                let had = f.pane.ops.clipboard.is_some();
                 let effects = f.pane.receive(reply);
+                f.clipboard_after(had, resolved);
                 f.run(effects)
             }),
             Event::Unreadable => self.say("The backend sent a line this build cannot read.".into()),

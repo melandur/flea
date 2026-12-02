@@ -771,6 +771,20 @@ iced, staged so the QML tree stays shippable until the iced one reaches parity.
      sixty with the pointer moving (a stress of 60 opens and closes in the headless sway crashed
      once; the same with the fix, 200 times, did not). The thread now polls the connection in 50 ms
      steps and `Dnd::stop` joins it; `dndshell.rs` `exit` is the one way the window ends.
+   - **The clipboard between applications (2026-12-02, after the operator asked whether copy and
+     paste worked between two Flea windows: only drag did).** ops.rs's clipboard lived in the window
+     that made it, as QML's did, so a second Flea window, and every other file manager, had nothing
+     to paste. `selection.rs` rides dnd.rs's data device: a wl_keyboard bound only for the serial
+     set_selection names, a resolved Ctrl+C or Ctrl+X offered as GNOME's
+     `x-special/gnome-copied-files` (the one type that says cut), `text/uri-list` with KDE's
+     `application/x-kde-cutselection` on a cut, and the plain paths; and the seat's selection kept as
+     it is shown to the window. `clipshell.rs` is the ui side: Ctrl+V and the menu's Paste take the
+     window's own copy first, exactly as before, and with none read the selection off the UI thread
+     (a copy copies, a cut moves and then clears the seat, as Nautilus does, so the cutting window
+     lets go); another client taking the selection clears the window's copy, and a cut pasted in the
+     window that made it clears the seat too. The menu's Paste is live for another client's files.
+     Off Wayland there is no data device and the clipboard is the window's own, as before. Driven
+     headless with two iced windows and wl-copy and wl-paste standing in for another client.
    - **The scroll into view, fixed after stage 9.** Pane.showRow is
      `positionViewAtIndex(view, ListView.Contain)`: the least scroll that shows the row, a row above
      the screen to its top edge and a row below it to its bottom edge. The pane sent the second as an

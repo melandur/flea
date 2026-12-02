@@ -18,7 +18,7 @@ POINTER=$REPO/crates/flea-iced/target/debug/examples/test-pointer
 [ -x "$BIN" ] || { echo "iced-headless.sh: $BIN is missing, run cargo build" >&2; exit 1; }
 [ -x "$ICED" ] || { echo "iced-headless.sh: $ICED is missing, run cargo build in crates/flea-iced" >&2; exit 1; }
 [ -x "$POINTER" ] || { echo "iced-headless.sh: $POINTER is missing, run cargo build --example test-pointer in crates/flea-iced" >&2; exit 1; }
-for tool in sway swaymsg wtype grim jq wl-paste magick gst-launch-1.0; do
+for tool in sway swaymsg wtype grim jq wl-paste wl-copy magick gst-launch-1.0; do
     command -v "$tool" > /dev/null || { echo "iced-headless.sh: $tool is not installed" >&2; exit 1; }
 done
 [ -n "${XDG_RUNTIME_DIR:-}" ] || { echo "iced-headless.sh: XDG_RUNTIME_DIR is not set" >&2; exit 1; }
@@ -198,6 +198,10 @@ k m; for _ in $(seq 20); do k -k Down; done; k -k Return; sleep 1
 check "and the same row, relabelled, hides them" false "$(jq -r .hidden "$D/state/flea/ui.json")"
 top; ctrl b; sleep 1
 check "Ctrl+B copies the cursor row's path" "$T/alpha" "$(WAYLAND_DISPLAY=$SOCK timeout 3 wl-paste -n 2> /dev/null)"
+# Ctrl+B's path took the seat's clipboard, which lets go of the window's copied rows as any other
+# client's would (selection.rs), so the Paste row would grey. The menus below are counted with it
+# live, so the row the copy above was taken from is copied again.
+top; k -k Down -k Down; ctrl c
 # The key sheet: ? opens it, and the key that closes it reaches nothing else, so Right over a folder
 # behind it lists nothing; the next Right is the listing's again.
 top; k '?'; sleep 0.5; shot sheet; n=$(mark); k -k Right
@@ -538,6 +542,38 @@ rm -rf "$T/gridscroll"
 jq '.view = "list"' "$D/state/flea/ui.json" > "$D/ui.json.next" && mv "$D/ui.json.next" "$D/state/flea/ui.json"
 # The chooser below counts the tree's rows.
 rm -rf "$T/band"
+APP=""
+
+# The clipboard between applications (selection.rs, 2026-12-02): Ctrl+C and Ctrl+X go on the seat's
+# selection, so a second Flea window pastes them, as does any other client; a cut pasted elsewhere
+# leaves nothing behind; and files another client copied paste into Flea. wl-copy and wl-paste stand
+# in for the other client, on this compositor's socket only.
+mkdir -p "$T/clipa" "$T/clipb"; for f in a b c; do echo "$f" > "$T/clipa/$f.txt"; done
+seat() { WAYLAND_DISPLAY=$SOCK timeout 3 wl-paste -n "$@" 2> /dev/null; }
+focus() { comp "[pid=$1] focus" > /dev/null; sleep 0.5; }
+launch "$T/clipa"
+env -u DISPLAY -u HYPRLAND_INSTANCE_SIGNATURE WAYLAND_DISPLAY="$SOCK" \
+    XDG_STATE_HOME="$D/state" XDG_CACHE_HOME="$D/cache" XDG_DATA_HOME="$D/data" XDG_CONFIG_HOME="$D/config" \
+    FLEA_BIN="$BIN" FLEA_ICED_TRACE=1 "$ICED" "$T/clipb" > "$D/out3.log" 2> "$D/trace3.log" &
+APP3=$!; sleep 3
+focus "$APP"; ctrl c; sleep 1
+check "Ctrl+C offers the cursor row to every client" "file://$T/clipa/a.txt" "$(seat --type text/uri-list | tr -d '\r')"
+focus "$APP3"; ctrl v; sleep 1.5
+check "and Ctrl+V in another Flea window copies it there" "yes yes" "$(exists "$T/clipb/a.txt") $(exists "$T/clipa/a.txt")"
+focus "$APP"; k -k Down; ctrl x; sleep 1
+check "Ctrl+X offers a cut, in GNOME's type" "cut file://$T/clipa/b.txt" "$(seat --type x-special/gnome-copied-files | tr '\n' ' ')"
+focus "$APP3"; ctrl v; sleep 1.5
+check "another window's cut, pasted, moves it and leaves the clipboard empty" "yes no 0" \
+    "$(exists "$T/clipb/b.txt") $(exists "$T/clipa/b.txt") $(seat --list-types | grep -c .)"
+WAYLAND_DISPLAY=$SOCK wl-copy --type text/uri-list "file://$T/clipa/c.txt"; sleep 1
+focus "$APP3"; ctrl v; sleep 1.5
+check "files another application copied paste into Flea" "yes yes" "$(exists "$T/clipb/c.txt") $(exists "$T/clipa/c.txt")"
+focus "$APP"; ctrl c; sleep 1; WAYLAND_DISPLAY=$SOCK wl-copy "plain words"; sleep 1
+n=$(mark); focus "$APP"; ctrl v; sleep 1
+check "text copied elsewhere afterwards leaves no files to paste" 0 "$(since "$n" | grep -c '"c":"transfer"')"
+WAYLAND_DISPLAY=$SOCK wl-copy --clear
+comp "[pid=$APP3] kill" > /dev/null; comp "[app_id=\"$WANT\"] kill" > /dev/null; sleep 3
+rm -rf "$T/clipa" "$T/clipb"
 APP=""
 
 # The chooser, the window tools/flea-portal opens through flea --pick.

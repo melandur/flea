@@ -14,7 +14,7 @@ impl Flea {
             path: self.pane.path.clone(),
             targets: if kind == Kind::File { self.pane.selection.len().max(1) } else { 0 },
             row_mode: cursor_row.map(|r| r.p).unwrap_or(0),
-            clipboard: self.pane.ops.clipboard.as_ref().is_some_and(|c| !c.paths.is_empty()),
+            clipboard: self.pane.ops.clipboard.as_ref().is_some_and(|c| !c.paths.is_empty()) || self.dnd.as_ref().is_some_and(|d| d.foreign_files()),
             show_hidden: self.pane.hidden,
             archive_formats: self.jobs.formats.archive.clone(),
             can_extract: self.jobs.formats.extract,

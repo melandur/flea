@@ -4,7 +4,7 @@
 // the pointer only to learn the press serial start_drag must name, the device for both directions.
 // A drag of Flea's rows offers Drag.mimeFor's three types and Copy alone; a drag from anywhere comes
 // in as Enter, Motion, Leave and Drop, a foreign one with its uri-list and any shelf token already
-// read. dragshell.rs decides what each means.
+// read. dragshell.rs decides what each means. The same device carries the clipboard: selection.rs.
 use iced::futures::channel::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use std::io::{Read, Write};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
@@ -15,6 +15,9 @@ use wayland_backend::client::{Backend, ObjectId};
 use wayland_client::protocol::wl_data_device_manager::{DndAction, WlDataDeviceManager};
 use wayland_client::protocol::{wl_data_device, wl_data_offer, wl_data_source, wl_pointer, wl_registry, wl_seat, wl_surface::WlSurface};
 use wayland_client::{event_created_child, Connection, Dispatch, Proxy, QueueHandle, WEnum};
+
+#[path = "selection.rs"]
+mod selection;
 
 pub const ROWS_MIME: &str = "application/x-flea-rows";
 pub const SHELF_MIME: &str = "application/x-flea-shelf";
@@ -31,6 +34,8 @@ pub enum Event {
     Drop { x: f64, y: f64 },
     // This process's own drag ended, wherever it landed.
     Ended,
+    // Another client took the clipboard this window's copy or cut was offered on.
+    SelectionLost,
 }
 
 #[derive(Default)]
@@ -43,6 +48,12 @@ struct Shared {
     offer: Option<(wl_data_offer::WlDataOffer, u32, Option<String>)>,
     source: Option<wl_data_source::WlDataSource>,
     at: (f64, f64),
+    // The latest input serial of any kind, which set_selection names: a key's or a button's.
+    last: u32,
+    // The clipboard: this window's own offer while it holds the seat's selection, and the offer the
+    // seat's selection was last shown to this window as, with its types.
+    clip: Option<wl_data_source::WlDataSource>,
+    held: Option<(wl_data_offer::WlDataOffer, Vec<String>)>,
 }
 
 struct Wl {
@@ -236,6 +247,10 @@ impl Dispatch<wl_seat::WlSeat, ()> for Wl {
             if c.contains(wl_seat::Capability::Pointer) {
                 seat.get_pointer(qh, ());
             }
+            // Only for the serial of the key that asked: the clipboard's set_selection must name one.
+            if c.contains(wl_seat::Capability::Keyboard) {
+                seat.get_keyboard(qh, ());
+            }
         }
     }
 }
@@ -246,6 +261,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for Wl {
         if let wl_pointer::Event::Button { serial, state: WEnum::Value(wl_pointer::ButtonState::Pressed), .. } = event {
             if let Ok(mut s) = state.shared.lock() {
                 s.serial = serial;
+                s.last = serial;
             }
         }
     }
@@ -288,8 +304,8 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for Wl {
                 let (x, y) = state.shared.lock().map(|s| s.at).unwrap_or_default();
                 let _ = state.tx.unbounded_send(Event::Drop { x, y });
             }
-            // The clipboard's offers come through the same device and are not this module's.
-            E::Selection { id: Some(offer) } => offer.destroy(),
+            // The clipboard's offers come through the same device: selection.rs keeps the latest.
+            E::Selection { id } => selection::held(state, id),
             _ => {}
         }
     }

@@ -27,6 +27,7 @@ mod dialogview;
 mod dirsizes;
 mod dnd;
 mod dndshell;
+mod clipshell;
 mod dragdrop;
 mod dragshell;
 mod facts;
@@ -344,6 +345,7 @@ impl Flea {
             }
             Message::CloseRequested => self.quit(),
             Message::QuitDeadline => self.exit(),
+            Message::SystemPaste(files) => self.system_pasted(files),
         }
     }
 }
