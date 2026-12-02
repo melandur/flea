@@ -309,7 +309,9 @@ iced, staged so the QML tree stays shippable until the iced one reaches parity.
      fix. **Return is never pressed on a file there**: it runs the desktop's handler, which opened
      a terminal inside the test compositor on the first headless run. It is `tests/iced-headless.sh`, its
      fixture, state and screenshots under `FLEA_FIXTURE_ROOT/flea-iced-headless` through the
-     sandbox guard, listed in `tests/run-all.sh`'s not-run inventory because sway is no dependency.
+     sandbox guard. Since 2026-12-02 `tests/run-all.sh` builds the iced window and the test pointer
+     and runs it wherever sway, wtype, grim and its other tools are installed, and lists it in the
+     not-run inventory, naming what is missing, only where they are not: sway is no dependency.
    - **The default is iced, the operator's ruling of 2026-10-30.** The switch waited on a field-bench
      run showing it loses no column Flea wins; the run was prepared (`~/bench/default-switch.sh` and
      its report, outside the tree) and the operator ruled it unnecessary, so **no field number stands
@@ -565,7 +567,9 @@ iced, staged so the QML tree stays shippable until the iced one reaches parity.
      backend, a backend that exits frees what was waiting on it (`Trash::lost`, which lists again
      with recovery), and leaving the split is refused while a deletion runs in the pane it would
      quit. Closing the view leaves nothing in flight, so the rail's Trash menu no longer stays
-     greyed after it.
+     greyed after it. `tests/iced-headless.sh` drives three of those exits for real: the mouse's
+     back button (the test pointer's mode 8, BTN_SIDE), a rail favourite, and a press on the
+     split's other pane, each shown closed by Ctrl+B then copying a listing row's path.
    - **8d-iii-b, the Trash count's monitor, the badge and the 30-day sweep (done).** `trashwatch.rs`
      is ui/TrashMonitor.qml: `gio monitor --dir=trash:///` while the Trash row is shown or the view is
      up, tied to the window by setpriv's parent-death signal and a parent check as TrashMonitor's is,

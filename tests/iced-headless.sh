@@ -306,7 +306,12 @@ TRASH_BUS=$(printf '%s\n' "$BUSOUT" | sed -n 1p); BUS_PID=$(printf '%s\n' "$BUSO
 pgio() { DBUS_SESSION_BUS_ADDRESS="$TRASH_BUS" XDG_DATA_HOME="$D/data" gio "$@" 2> /dev/null; }
 alone() { [ "$(pgio trash --list)" = "$(printf 'trash:///%s\t%s' "$1" "$T/trashbin/$1")" ] && echo yes || echo no; }
 rail_trash() { WAYLAND_DISPLAY=$SOCK "$POINTER" 1600 1000 60 137; sleep 1.5; }
-jq '.view = "list" | .places.trashCount = true' "$D/state/flea/ui.json" > "$D/ui.json.next" && mv "$D/ui.json.next" "$D/state/flea/ui.json"
+# alpha is a favourite here, the rail's next row below Trash, so a rail row that leaves the view lists
+# a folder inside the fixture; every other row below it is the operator's own network or drives.
+jq --arg p "$T/alpha" '.view = "list" | .places.trashCount = true | .places.favourites = [{"label": "alpha", "path": $p}]' \
+    "$D/state/flea/ui.json" > "$D/ui.json.next" && mv "$D/ui.json.next" "$D/state/flea/ui.json"
+clip() { WAYLAND_DISPLAY=$SOCK timeout 3 wl-paste -n 2> /dev/null; }
+left() { since "$1" | grep -c '"clearSelection":true.*"op":"cancel"'; }
 mkdir -p "$T/trashbin"; echo one > "$T/trashbin/keep-me.txt"; echo two > "$T/trashbin/gone.txt"
 launch "$T/trashbin"
 k -k Delete; sleep 1
@@ -324,6 +329,19 @@ if [ "$(alone gone.txt)" = yes ]; then
         rail_trash; k -k space; k m; k -k Return; sleep 1.5
         check "Restore from the selection's menu puts it back" "yes no" "$(exists "$T/trashbin/keep-me.txt") $(exists "$D/data/Trash/files/keep-me.txt")"
         k -k Escape; sleep 0.5
+        # Leaving the Trash view from outside it (2026-12-02): each of these used to move the pane
+        # hidden under the view and leave the view up. The view swallows every key, so Ctrl+B
+        # copying a listing row's path is what shows it closed; its cancel is the session let go.
+        rail_trash; n=$(mark); WAYLAND_DISPLAY=$SOCK "$POINTER" 1600 1000 800 500 8; sleep 1; ctrl b; sleep 1
+        check "the mouse's back button closes the Trash view" "1 $T/trashbin/keep-me.txt" "$(left "$n") $(clip)"
+        rail_trash; n=$(mark); k -k Tab -k Down; k -k Return; sleep 1; k -k Tab; ctrl b; sleep 1
+        check "a rail row closes the Trash view and lists its folder" "1 1 $T/alpha/inside.txt" \
+            "$(left "$n") $(since "$n" | grep -c "\"c\":\"list\".*\"path\":\"$T/alpha\"") $(clip)"
+        # In the split the view covers the focused pane; a press on a row of the other one focuses
+        # it, which closes the view rather than carrying it across. Row 1 there is note-02.txt.
+        ctrl t; sleep 1.5; rail_trash; n=$(mark); WAYLAND_DISPLAY=$SOCK "$POINTER" 1600 1000 500 129; sleep 1; ctrl b; sleep 1
+        check "a press in the split's other pane closes the Trash view" "1 $T/alpha/note-02.txt" "$(left "$n") $(clip)"
+        ctrl t; sleep 1
     else
         echo "skip  restore: the private Trash lists more than this suite's own file"
     fi

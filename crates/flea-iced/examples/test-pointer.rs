@@ -4,7 +4,8 @@
 // Usage: test-pointer <output width> <output height> <x> <y> [3 for the right button], against
 // $WAYLAND_DISPLAY; or test-pointer <w> <h> <x> <y> 1 <x2> <y2> [hold ms], a left drag from the first
 // point to the second in twenty steps, held there before the release, which is the selection band;
-// or test-pointer <w> <h> <x> <y> 4 <notches>, that many wheel notches down over the point.
+// or test-pointer <w> <h> <x> <y> 4 <notches>, that many wheel notches down over the point; or
+// test-pointer <w> <h> <x> <y> 8, the mouse's back button pressed and released there.
 use wayland_client::protocol::{wl_pointer::{Axis, AxisSource, ButtonState}, wl_registry, wl_seat};
 use wayland_client::{Connection, Dispatch, QueueHandle};
 use wayland_protocols_wlr::virtual_pointer::v1::client::{zwlr_virtual_pointer_manager_v1 as manager, zwlr_virtual_pointer_v1 as pointer};
@@ -31,14 +32,19 @@ wayland_client::delegate_noop!(State: ignore wl_seat::WlSeat);
 wayland_client::delegate_noop!(State: manager::ZwlrVirtualPointerManagerV1);
 wayland_client::delegate_noop!(State: pointer::ZwlrVirtualPointerV1);
 
-// linux/input-event-codes.h BTN_LEFT and BTN_RIGHT.
+// linux/input-event-codes.h BTN_LEFT, BTN_RIGHT and BTN_SIDE, which every toolkit reads as Back.
 const BTN_LEFT: u32 = 0x110;
 const BTN_RIGHT: u32 = 0x111;
+const BTN_SIDE: u32 = 0x113;
 
 fn main() {
     let n: Vec<u32> = std::env::args().skip(1).map(|a| a.parse().expect("four whole numbers")).collect();
-    let [w, h, x, y] = n[..4.min(n.len())] else { panic!("usage: test-pointer <width> <height> <x> <y> [3]") };
-    let button = if n.get(4) == Some(&3) { BTN_RIGHT } else { BTN_LEFT };
+    let [w, h, x, y] = n[..4.min(n.len())] else { panic!("usage: test-pointer <width> <height> <x> <y> [3 | 8]") };
+    let button = match n.get(4) {
+        Some(3) => BTN_RIGHT,
+        Some(8) => BTN_SIDE,
+        _ => BTN_LEFT,
+    };
     let drag = n.get(5).zip(n.get(6)).map(|(x2, y2)| (*x2, *y2, n.get(7).copied().unwrap_or(0)));
     let conn = Connection::connect_to_env().expect("no compositor at WAYLAND_DISPLAY");
     let mut queue = conn.new_event_queue();

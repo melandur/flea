@@ -20,7 +20,28 @@ printf 'run-all: building target/release/flea, thumbs.sh needs it\n'
 cargo build -q --release || { printf 'run-all: release build failed, nothing else was run\n' >&2; exit 1; }
 
 headless="js keymap-gen charts budget signalarity empty-state sandbox capability-ownership gio-auth gvfs ops modes protocol portal archive thumbs network-open-share mount-listing uistate uiwriter media filemanager1 dragwire shellload acceptance-matrix"
-failed=0
+
+# iced-headless starts its own private headless sway and a private session bus, so it needs no
+# display and takes nothing from the operator's: it runs wherever its tools are installed, last
+# because it is the slow one (about ten minutes), and is named below where they are not.
+iced_tools="sway swaymsg wtype grim jq wl-paste magick gst-launch-1.0 dbus-daemon"
+iced_missing=""
+for tool in $iced_tools; do command -v "$tool" > /dev/null || iced_missing="$iced_missing $tool"; done
+iced_reason=""
+if [ -n "$iced_missing" ]; then
+    iced_reason="needs$iced_missing; it runs its own headless compositor and never touches the display"
+else
+    printf 'run-all: building flea-iced and its test pointer, iced-headless needs them\n'
+    if cargo build -q --manifest-path crates/flea-iced/Cargo.toml \
+        && cargo build -q --manifest-path crates/flea-iced/Cargo.toml --example test-pointer; then
+        headless="$headless iced-headless"
+    else
+        # Counted as a failure as well as named, so a broken build is never a quiet skip.
+        iced_reason="its flea-iced build failed"
+        failed_build=1
+    fi
+fi
+failed=${failed_build:-0}
 ran=0
 
 for name in $headless; do
@@ -52,7 +73,10 @@ picker|needs the display, a session bus, and Flea activatable as the FileChooser
 network-live|needs live share credentials and the approved runtime bundle, controller only
 ui-tui|is a standalone native TUI proof that needs the display and owns the display lock
 themes|needs the display: it launches the candidate once per stock theme, and tests/js/themes.js is the half that runs here
-iced-headless|needs sway, wtype and grim and both cargo builds; it runs its own headless compositor and never touches the display
+"
+# Named only where it cannot run: with its tools installed and built it is in the list above instead.
+[ -n "$iced_reason" ] && not_run="$not_run
+iced-headless|$iced_reason
 "
 
 printf '\nNot run here, and why:\n'
