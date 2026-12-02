@@ -21,9 +21,10 @@ docs/pending/
 # Session and build-tracking state, never shipped.
 .superpowers/
 
-# makepkg build output: $pkgdir and the $srcdir target the PKGBUILD points cargo at.
+# makepkg build output: $pkgdir and the two $srcdir targets the PKGBUILD points cargo at.
 /pkg/
 /src/target/
+/src/target-iced/
 *.pkg.tar.zst
 *.pkg.tar.zst.sig
 

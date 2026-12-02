@@ -90,6 +90,8 @@ while IFS= read -r file; do
   elif [ "$lines" -gt "$soft" ]; then
     echo "over soft $file: $lines lines, budget $soft, split it"
   fi
-done < <(find src ui tests -type f \( -name '*.rs' -o -name '*.qml' -o -name '*.js' \) 2>/dev/null)
+# src/target and src/target-iced are makepkg's cargo output ($srcdir is src/), generated code and not ours.
+done < <(find src ui tests -type f \( -name '*.rs' -o -name '*.qml' -o -name '*.js' \) \
+  -not -path 'src/target/*' -not -path 'src/target-iced/*' 2>/dev/null)
 
 exit $status
