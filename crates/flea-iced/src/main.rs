@@ -343,7 +343,7 @@ impl Flea {
                 }
             }
             Message::CloseRequested => self.quit(),
-            Message::QuitDeadline => iced::exit(),
+            Message::QuitDeadline => self.exit(),
         }
     }
 }

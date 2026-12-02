@@ -7,7 +7,8 @@
 // read. dragshell.rs decides what each means.
 use iced::futures::channel::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use std::io::{Read, Write};
-use std::os::fd::AsFd;
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use wayland_backend::client::{Backend, ObjectId};
@@ -56,6 +57,24 @@ pub struct Dnd {
     qh: QueueHandle<Wl>,
     surface: WlSurface,
     shared: Arc<Mutex<Shared>>,
+    stop: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+// poll(2) on one descriptor for reading, bounded by `ms`; std has no poll and this crate no libc.
+#[repr(C)]
+struct PollFd {
+    fd: i32,
+    events: i16,
+    revents: i16,
+}
+extern "C" {
+    fn poll(fds: *mut PollFd, nfds: u64, timeout: i32) -> i32;
+}
+fn readable(fd: BorrowedFd<'_>, ms: i32) -> bool {
+    let mut p = PollFd { fd: fd.as_raw_fd(), events: 1, revents: 0 };
+    // SAFETY: one valid pollfd, borrowed for the length of the call.
+    unsafe { poll(&mut p, 1, ms) > 0 }
 }
 
 fn receiver() -> &'static Mutex<Option<UnboundedReceiver<Event>>> {
@@ -95,15 +114,37 @@ impl Dnd {
         *receiver().lock().ok()? = Some(rx);
         // The display is winit's, and it goes away when the window does: dropping this guest backend
         // after that destroys proxies on a freed display, which crashed a closing window. One handle
-        // is leaked for the life of the process, and the thread forgets its queue when the
-        // connection ends rather than dropping it.
+        // is leaked for the life of the process, and the thread forgets its queue when it ends
+        // rather than dropping it. It also must not be inside libwayland when winit disconnects:
+        // a blocking read left there was a SIGSEGV in dispatch on close (2026-12-02), so it polls
+        // in short steps and stop() ends it before the window goes.
         std::mem::forget(conn.clone());
-        std::thread::spawn(move || {
-            while queue.blocking_dispatch(&mut wl).is_ok() {}
+        let stop = Arc::new(AtomicBool::new(false));
+        let (flag, here) = (stop.clone(), conn.clone());
+        let thread = std::thread::spawn(move || {
+            while !flag.load(Ordering::Acquire) {
+                if queue.dispatch_pending(&mut wl).is_err() {
+                    break;
+                }
+                let _ = here.flush();
+                let Some(guard) = queue.prepare_read() else { continue };
+                if readable(guard.connection_fd(), 50) && guard.read().is_err() {
+                    break;
+                }
+            }
             std::mem::forget(queue);
             std::mem::forget(wl);
+            std::mem::forget(here);
         });
-        Some(Dnd { conn, qh, surface, shared })
+        Some(Dnd { conn, qh, surface, shared, stop, thread: Some(thread) })
+    }
+
+    // The window is about to end: the thread leaves the display alone before winit disconnects it.
+    pub fn stop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
     }
 
     // FileDrag.liftBegan: Drag.active, with every payload fixed before it begins.

@@ -765,6 +765,12 @@ iced, staged so the QML tree stays shippable until the iced one reaches parity.
      says so for each), and with a second iced window tiled beside the first, a row dropped on the
      second one's floor is copied there and stays where it was, the second window's own `transfer`
      a copy, and that window then closes cleanly, 82 checks.
+     **The thread is stopped before the window goes (2026-12-02).** Never dropping the guest backend
+     was not enough: a thread still blocked in `blocking_dispatch` when winit disconnected the
+     display read freed memory, SIGSEGV in `wl_display_dispatch_queue_pending`, about one close in
+     sixty with the pointer moving (a stress of 60 opens and closes in the headless sway crashed
+     once; the same with the fix, 200 times, did not). The thread now polls the connection in 50 ms
+     steps and `Dnd::stop` joins it; `dndshell.rs` `exit` is the one way the window ends.
    - **The scroll into view, fixed after stage 9.** Pane.showRow is
      `positionViewAtIndex(view, ListView.Contain)`: the least scroll that shows the row, a row above
      the screen to its top edge and a row below it to its bottom edge. The pane sent the second as an

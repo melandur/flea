@@ -31,6 +31,15 @@ pub(crate) fn handles() -> Task<Message> {
 }
 
 impl Flea {
+    // Every way the window ends: the drag thread lets go of the window's display before winit
+    // disconnects it, which a thread still reading there turned into a SIGSEGV on close.
+    pub(crate) fn exit(&mut self) -> Task<Message> {
+        if let Some(d) = self.dnd.as_mut() {
+            d.stop();
+        }
+        iced::exit()
+    }
+
     pub(crate) fn dnd_start(&mut self, handles: Option<(usize, usize)>) -> Task<Message> {
         self.dnd = handles.and_then(|(display, surface)| Dnd::start(display, surface));
         Task::none()

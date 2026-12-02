@@ -43,7 +43,7 @@ impl Flea {
             }
         }
         if self.quit_keys.is_empty() {
-            return iced::exit();
+            return self.exit();
         }
         Task::perform(sleep(QUIT_DEADLINE), |_| Message::QuitDeadline)
     }
@@ -233,7 +233,7 @@ impl Flea {
             Event::Exited(code) => {
                 if self.quitting {
                     self.quit_keys.retain(|k| *k != key);
-                    return if self.quit_keys.is_empty() { iced::exit() } else { Task::none() };
+                    return if self.quit_keys.is_empty() { self.exit() } else { Task::none() };
                 }
                 let lost = self.trash_lost(key);
                 // A second pane's child quitting because the split was left says nothing.
