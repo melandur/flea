@@ -44,3 +44,8 @@ wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 opt-level = 3
 lto = true
 strip = true
+
+# iced_wgpu 0.14.0 with one line changed, so web-colors never picks the Rgba16Float swapchain Mesa
+# 26.3 started listing first on Hyprland, which washed the whole window out. vendor/README.md.
+[patch.crates-io]
+iced_wgpu = { path = "vendor/iced_wgpu" }

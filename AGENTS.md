@@ -5683,3 +5683,12 @@ A script that drives the QML window through `flea --gui` has to name `FLEA_FRONT
 numbers in this file and in the README are the QML window's: no field run was taken for the switch. `tests/iced-headless.sh` drives the iced window's keyboard
 in a private headless sway on its own socket, so it never takes the operator's screen or focus; run
 that and not a key driver aimed at the desktop.
+
+**`iced_wgpu` is patched, from `crates/flea-iced/vendor/iced_wgpu`.** iced's default `web-colors`
+writes gamma-encoded colours into the first non-sRGB swapchain format, and from Mesa 26.3 on Hyprland
+that is `Rgba16Float`, which wgpu and the WSI present as linear: the whole window came out washed out,
+`#0d1117` shown as `#49525d`, with the binary unchanged. The patch skips that one format; the evidence
+and the upgrade check are in `crates/flea-iced/vendor/README.md`. The headless sway cannot catch a
+regression here: it advertises no `wp_color_manager_v1`, so Mesa lists it no float format, and the
+unpatched binary rendered right in it on the same Mesa, through `Rgb10a2Unorm`. Check
+colours on the real desktop, against the theme's hex, after an iced or Mesa upgrade.
