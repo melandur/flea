@@ -36,11 +36,13 @@ impl Flea {
     pub(crate) fn rail_row_bottom(&self, index: usize) -> f32 {
         let mut y = ROW_H + self.tab_strip_h() + 8.0;
         let mut last = None;
+        let mut network_drawn = false;
         let empty_network = self.rail.show_network && !self.rail.entries.iter().any(|e| e.group() == Group::Network);
         for (i, e) in self.rail.entries.iter().enumerate().take(index + 1) {
-            if empty_network && e.group() == Group::Devices && last != Some(Group::Network) {
+            if empty_network && !network_drawn && e.group() == Group::Devices {
                 y += ROW_H;
                 last = Some(Group::Network);
+                network_drawn = true;
             }
             if last != Some(e.group()) {
                 y += ROW_H;
@@ -60,15 +62,18 @@ impl Flea {
         let mut y = 8.0;
         let mut menu_y = None;
         let mut last_group = None;
+        let mut network_drawn = false;
         // NETWORK is drawn whenever its switch is on, rows or none: it is the way into the connect
         // dialog, and a heading that carries an action may not hide itself (AGENTS.md, 2026-09-18).
         let empty_network = self.rail.show_network && !self.rail.entries.iter().any(|e| e.group() == Group::Network);
         for (i, e) in self.rail.entries.iter().enumerate() {
             let group = e.group();
-            if empty_network && group == Group::Devices && last_group != Some(Group::Network) {
+            // Once only: the empty NETWORK heading goes above the first device, not every device.
+            if empty_network && !network_drawn && group == Group::Devices {
                 col = col.push(self.heading("NETWORK"));
                 y += ROW_H;
                 last_group = Some(Group::Network);
+                network_drawn = true;
             }
             if last_group != Some(group) {
                 // Headings follow their rows: an empty group draws no heading, as DEVICES and
@@ -89,7 +94,7 @@ impl Flea {
                 menu_y = Some(y);
             }
         }
-        if empty_network && last_group != Some(Group::Network) && last_group != Some(Group::Devices) {
+        if empty_network && !network_drawn {
             col = col.push(self.heading("NETWORK"));
         }
         let base = container(col)

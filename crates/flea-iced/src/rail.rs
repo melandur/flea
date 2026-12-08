@@ -145,6 +145,10 @@ pub fn entries(i: &Inputs) -> Vec<Entry> {
     }
     if i.show_devices {
         for (index, d) in i.devices.iter().enumerate() {
+            // The system disk is the one Flea is browsing from already: Home and the places reach it.
+            if d.path == "/" {
+                continue;
+            }
             out.push(Entry { kind: Kind::Device(index), label: d.label.clone(), path: d.path.clone(), glyph: "drive" });
         }
     }
