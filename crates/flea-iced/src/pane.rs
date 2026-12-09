@@ -317,7 +317,7 @@ impl Pane {
     }
 
     fn on_error(&mut self, r#where: &str, path: &str, msg: &str) -> Vec<Effect> {
-        if let Some(out) = self.op_error(r#where, path, msg) {
+        if let Some(out) = self.op_error(r#where, path, msg).or_else(|| self.retreat(r#where, path, msg)) {
             return out;
         }
         let sentence = sentence(r#where, msg, path);

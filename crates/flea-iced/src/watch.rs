@@ -1,6 +1,7 @@
 // The watched re-read: AGENTS.md "The open directory is watched". The backend says the directory
 // changed; the pane decides when it may re-read, because a re-read renumbers every row.
 use crate::pane::{Effect, Pane};
+use crate::paths::parent;
 
 impl Pane {
     // PaneWire's watchBusy: a re-read renumbers every row, so it waits while anything holds an index.
@@ -55,4 +56,31 @@ impl Pane {
         self.keep_filter = true;
         self.reread()
     }
+
+    // The open folder was deleted under the window: its re-read fails, and so does Left when the
+    // parent went with it, which left the pane on rows that name nothing with no key that led out.
+    // So a listing that is not there, of this folder or of one above it, is answered by asking for
+    // the next one up, and the chain ends at the first folder that still lists. A path the operator
+    // typed, a tab or a history entry is none of those and still only says so.
+    pub(crate) fn retreat(&mut self, r#where: &str, path: &str, msg: &str) -> Option<Vec<Effect>> {
+        let asked = self.in_flight.as_ref().is_some_and(|f| f.path == path);
+        if r#where != "scan" || !asked || !within(&self.path, path) || !self.listed_once || !msg.contains("not found") {
+            return None;
+        }
+        let (up, _) = parent(path)?;
+        let gone = parent(&self.path).map(|(_, leaf)| leaf).unwrap_or_default();
+        // Nothing at or under a folder that is gone is somewhere Back or Forward can go, and Left
+        // had already pushed the one being left before its parent answered.
+        self.history.retain(|h| !within(h, path));
+        self.forward.retain(|h| !within(h, path));
+        self.without_history = true;
+        let mut out = vec![Effect::Alert(format!("{gone} no longer exists, so this is the nearest folder that does."))];
+        out.extend(self.open(up, None));
+        Some(out)
+    }
+}
+
+// Whether `path` is `dir` itself or somewhere beneath it; /a/bc is not beneath /a/b.
+fn within(path: &str, dir: &str) -> bool {
+    path == dir || path.strip_prefix(dir).is_some_and(|rest| dir.ends_with('/') || rest.starts_with('/'))
 }

@@ -210,6 +210,19 @@ read twice. The second read is anchored the same way and moves nothing the user 
 it would mean deciding that a `changed` arriving during a listing belongs to that listing, which is
 exactly the guess that would drop a real outside change, so it is paid rather than guessed at.
 
+### A deleted open folder walks back to the nearest one that lists
+
+**Reported 2026-12-09 as a freeze.** The window was not hung: deleting the open folder raises
+`IN_IGNORED`, the re-read answers a `scan` error, and the stale rows stood, as "a failed list leaves
+the directory on screen" says they should. With the parent deleted too, Left asked for that parent,
+failed the same way and left the path where it was, so no arrow led out. `crates/flea-iced/src/watch.rs`
+`retreat` answers a not-found `scan` error for the open folder, or for a folder above it, by listing
+the next one up, so the chain ends at the first folder that still exists; the dead path stays out of
+the Back history. A typed path, a history entry and a denied read still only say so. Measured in the
+headless compositor with `a/b` removed under a window on `a/b/c`: lists of `c`, `b`, `a`, landing on `a`.
+// corner: a re-read is still owed while a selection stands, so a held selection keeps the dead rows
+until Escape; a hidden tab on a deleted folder still only alerts; the QML window has none of this.
+
 ### An attrib-only burst keeps the folder sizes
 
 **Reported 2026-09-18: "updates sizes every two seconds when in /home/melandur/".** Measured with

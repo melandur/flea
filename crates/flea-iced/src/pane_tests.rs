@@ -195,3 +195,45 @@ fn root_has_no_parent() {
     assert_eq!(parent("/a"), Some(("/".into(), "a".into())));
     assert_eq!(parent("/a/b/"), Some(("/a".into(), "b".into())));
 }
+
+#[test]
+fn a_deleted_open_folder_walks_back_to_the_nearest_one_that_lists() {
+    let gone = |path: &str| Reply::Error { r#where: "scan".into(), path: path.into(), msg: "file or folder not found".into() };
+    let mut p = Pane::new(false, 10);
+    p.open("/a/b/c".into(), None);
+    listed(&mut p, "/a/b/c", 3);
+    p.receive(Reply::Changed { path: "/a/b/c".into(), sizes: true });
+    p.watch_fired();
+    // The re-read fails, so the parent is asked; it went too, so the one above it is.
+    let out = p.receive(gone("/a/b/c"));
+    assert_eq!(out[0], Effect::Alert("c no longer exists, so this is the nearest folder that does.".into()));
+    assert_eq!(sends(&out)[0], Request::List { path: "/a/b".into(), first: 310, hidden: false, order: Order::default() });
+    assert_eq!(sends(&p.receive(gone("/a/b")))[0], Request::List { path: "/a".into(), first: 310, hidden: false, order: Order::default() });
+    listed(&mut p, "/a", 2);
+    // Back does not lead into a folder that is not there.
+    assert!(p.history.is_empty());
+    // A folder that was never the open one's ancestor still only says so, and so does a denial.
+    p.open("/typed".into(), None);
+    assert_eq!(p.receive(gone("/typed")), vec![Effect::Alert("That directory could not be read: typed".into())]);
+    p.reread();
+    let denied = p.receive(Reply::Error { r#where: "scan".into(), path: "/a".into(), msg: "permission denied".into() });
+    assert_eq!((sends(&denied).len(), p.path.as_str()), (0, "/a"));
+}
+
+#[test]
+fn left_out_of_a_stale_listing_skips_the_parents_that_went_with_it() {
+    let mut p = Pane::new(false, 10);
+    p.open("/a/b/c".into(), None);
+    listed(&mut p, "/a/b/c", 3);
+    p.up();
+    let out = p.receive(Reply::Error { r#where: "scan".into(), path: "/a/b".into(), msg: "file or folder not found".into() });
+    assert_eq!(sends(&out)[0], Request::List { path: "/a".into(), first: 310, hidden: false, order: Order::default() });
+    // A sibling that shares the name's first letters is not above this folder.
+    listed(&mut p, "/a", 2);
+    // Left pushed the folder it was leaving before the parent answered; it is not kept.
+    assert!(p.history.is_empty());
+    p.open("/a/bc".into(), None);
+    listed(&mut p, "/a/bc", 1);
+    p.open("/a/b".into(), None);
+    assert!(sends(&p.receive(Reply::Error { r#where: "scan".into(), path: "/a/b".into(), msg: "file or folder not found".into() })).is_empty());
+}
