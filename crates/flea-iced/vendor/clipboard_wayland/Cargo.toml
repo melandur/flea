@@ -1,0 +1,12 @@
+[package]
+edition = "2018"
+name = "clipboard_wayland"
+version = "0.2.2"
+authors = ["Héctor Ramón Jiménez <hector0193@gmail.com>"]
+description = "A library to obtain access to the clipboard of a Wayland window"
+license = "Apache-2.0"
+repository = "https://github.com/hecrj/window_clipboard"
+publish = false
+
+[dependencies.smithay-clipboard]
+version = "0.7"

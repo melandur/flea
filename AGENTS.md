@@ -5705,3 +5705,14 @@ and the upgrade check are in `crates/flea-iced/vendor/README.md`. The headless s
 regression here: it advertises no `wp_color_manager_v1`, so Mesa lists it no float format, and the
 unpatched binary rendered right in it on the same Mesa, through `Rgb10a2Unorm`. Check
 colours on the real desktop, against the theme's hex, after an iced or Mesa upgrade.
+
+**`clipboard_wayland` is patched too, from `crates/flea-iced/vendor/clipboard_wayland`, because the
+window may make exactly one `wl_data_device`.** Hyprland sends a client's drag and selection events
+to the first data device that client made and to no other; iced's clipboard (smithay-clipboard) made
+one a few milliseconds before `dnd.rs` did, so on Hyprland no drop reached the window at all, its own
+drag onto a folder included (reported 2026-12-15). The patch makes iced's text clipboard ride
+`dnd.rs`'s device through `selection.rs` `TextClip`. Sway sends to every device, so a drag driven in
+the headless suite passes either way: `tests/iced-headless.sh` counts `get_data_device` instead, on a
+window that starts up and pastes files, so a second device made at startup or by a paste reddens it.
+One made later, by a path that window never takes, would not: the primary selection is the known one,
+which `vendor/clipboard_wayland` still hands to smithay-clipboard and nothing in Flea uses.

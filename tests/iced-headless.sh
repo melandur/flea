@@ -552,10 +552,15 @@ mkdir -p "$T/clipa" "$T/clipb"; for f in a b c; do echo "$f" > "$T/clipa/$f.txt"
 seat() { WAYLAND_DISPLAY=$SOCK timeout 3 wl-paste -n "$@" 2> /dev/null; }
 focus() { comp "[pid=$1] focus" > /dev/null; sleep 0.5; }
 launch "$T/clipa"
-env -u DISPLAY -u HYPRLAND_INSTANCE_SIGNATURE WAYLAND_DISPLAY="$SOCK" \
+# The second window opens on a seat that already has a keyboard, as Hyprland's always does, and logs
+# its Wayland requests: Hyprland sends a client's drags and selections to the first data device it
+# made and to no other, and iced's clipboard made one 6 ms before dnd.rs did, so no drop ever reached
+# the window there (2026-12-15). Sway sends them to every device, so only the count can catch that.
+WAYLAND_DISPLAY=$SOCK wtype -s 5000 -k Shift_L & kb=$!; sleep 1
+env -u DISPLAY -u HYPRLAND_INSTANCE_SIGNATURE WAYLAND_DISPLAY="$SOCK" WAYLAND_DEBUG=client \
     XDG_STATE_HOME="$D/state" XDG_CACHE_HOME="$D/cache" XDG_DATA_HOME="$D/data" XDG_CONFIG_HOME="$D/config" \
     FLEA_BIN="$BIN" FLEA_ICED_TRACE=1 "$ICED" "$T/clipb" > "$D/out3.log" 2> "$D/trace3.log" &
-APP3=$!; sleep 3
+APP3=$!; sleep 3; wait "$kb"
 focus "$APP"; ctrl c; sleep 1
 check "Ctrl+C offers the cursor row to every client" "file://$T/clipa/a.txt" "$(seat --type text/uri-list | tr -d '\r')"
 focus "$APP3"; ctrl v; sleep 1.5
@@ -571,6 +576,15 @@ check "files another application copied paste into Flea" "yes yes" "$(exists "$T
 focus "$APP"; ctrl c; sleep 1; WAYLAND_DISPLAY=$SOCK wl-copy "plain words"; sleep 1
 n=$(mark); focus "$APP"; ctrl v; sleep 1
 check "text copied elsewhere afterwards leaves no files to paste" 0 "$(since "$n" | grep -c '"c":"transfer"')"
+# iced's own text clipboard rides that same device (vendor/clipboard_wayland): text another client
+# copied pastes into the search line, and the line's Ctrl+C offers its query to every client.
+WAYLAND_DISPLAY=$SOCK wl-copy "pasted-q"; sleep 1
+n=$(mark); focus "$APP"; ctrl f; ctrl v; sleep 1
+check "text another client copied pastes into the search line" 1 "$(since "$n" | grep -m1 -c '"c":"search".*"query":"pasted-q"')"
+k x; ctrl c; sleep 1
+check "and the search line's Ctrl+C offers it to every client" "pasted-qx" "$(seat)"
+k -k Escape; k -k Escape
+check "each window makes one data device, the one drops reach" 1 "$(grep -c 'get_data_device(' "$D/trace3.log")"
 WAYLAND_DISPLAY=$SOCK wl-copy --clear
 comp "[pid=$APP3] kill" > /dev/null; comp "[app_id=\"$WANT\"] kill" > /dev/null; sleep 3
 rm -rf "$T/clipa" "$T/clipb"
@@ -592,6 +606,17 @@ check "a typed save name is answered" "file://$T/brand-new.txt" "$(jq -r '.uris[
 pick "{\"mode\":\"save\",\"name\":\"x.txt\",\"folder\":\"$T\"}"
 k -k Tab; k ab; k -k Escape; sleep 3
 check "one Escape in the Filename field refuses" '{"response":1}' "$(cat "$D/reply.json" 2> /dev/null)"
+# The chooser installs no clipboard of its own, so iced's starts with the window: started inside the
+# first Ctrl+V instead, it had seen no keyboard yet and that paste and the first copy were both lost.
+WAYLAND_DISPLAY=$SOCK wl-copy "hello"
+WAYLAND_DISPLAY=$SOCK wtype -s 5000 -k Shift_L & kb=$!; sleep 1
+pick "{\"mode\":\"save\",\"name\":\"x.txt\",\"folder\":\"$T\"}"
+wait "$kb"
+k -k Tab; ctrl v; ctrl a; ctrl c
+check "the chooser's first Ctrl+C offers its field to every client" "x.txthello" "$(seat)"
+k -k Return; sleep 3
+check "and its first Ctrl+V pasted another client's text" "file://$T/x.txthello" "$(jq -r '.uris[0]' "$D/reply.json" 2> /dev/null)"
+WAYLAND_DISPLAY=$SOCK wl-copy --clear
 check "nothing left running" 0 "$(alive)"
 APP=""
 

@@ -5,6 +5,8 @@
 // A drag of Flea's rows offers Drag.mimeFor's three types and Copy alone; a drag from anywhere comes
 // in as Enter, Motion, Leave and Drop, a foreign one with its uri-list and any shelf token already
 // read. dragshell.rs decides what each means. The same device carries the clipboard: selection.rs.
+// It must be the window's only one: Hyprland talks to the first data device a client makes and to no
+// other, which is why iced's own text clipboard is handed this one (vendor/clipboard_wayland).
 use iced::futures::channel::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use std::io::{Read, Write};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
@@ -34,7 +36,8 @@ pub enum Event {
     Drop { x: f64, y: f64 },
     // This process's own drag ended, wherever it landed.
     Ended,
-    // Another client took the clipboard this window's copy or cut was offered on.
+    // The selection this window's copy or cut was offered on was replaced: by another client, or by
+    // a text copy in this window's own fields (selection.rs TextClip).
     SelectionLost,
 }
 
@@ -116,13 +119,17 @@ impl Dnd {
         conn.display().get_registry(&qh, ());
         let (tx, rx) = mpsc::unbounded();
         let shared = Arc::new(Mutex::new(Shared::default()));
-        let mut wl = Wl { shared: shared.clone(), tx };
+        let mut wl = Wl { shared: shared.clone(), tx: tx.clone() };
         queue.roundtrip(&mut wl).ok()?;
         queue.roundtrip(&mut wl).ok()?;
         if shared.lock().ok()?.device.is_none() {
             return None;
         }
         *receiver().lock().ok()? = Some(rx);
+        // iced's text clipboard goes through this device from here on, so the window has one; it
+        // stays installed for the life of the process, as the connection it holds does.
+        let text = selection::TextClip { conn: conn.clone(), qh: qh.clone(), shared: shared.clone(), tx };
+        clipboard_wayland::install(Some(Arc::new(text)));
         // The display is winit's, and it goes away when the window does: dropping this guest backend
         // after that destroys proxies on a freed display, which crashed a closing window. One handle
         // is leaked for the life of the process, and the thread forgets its queue when it ends
@@ -212,18 +219,24 @@ impl Dnd {
 
 // One type of an offer, read through a pipe within READ_LIMIT; a source that never answers reads empty.
 fn read_offer(conn: &Connection, offer: &wl_data_offer::WlDataOffer, mime: &str) -> String {
-    let Ok((mut reader, writer)) = std::io::pipe() else { return String::new() };
+    let Ok((reader, writer)) = std::io::pipe() else { return String::new() };
     offer.receive(mime.to_string(), writer.as_fd());
     drop(writer);
     let _ = conn.flush();
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let mut text = String::new();
-        let _ = reader.read_to_string(&mut text);
-        let _ = tx.send(text);
+        let _ = tx.send(read_text(reader));
     });
     let deadline = Instant::now() + READ_LIMIT;
     rx.recv_timeout(deadline.saturating_duration_since(Instant::now())).unwrap_or_default()
+}
+
+// What a source wrote, with a byte that is not UTF-8 read as U+FFFD, as smithay-clipboard reads it,
+// so one stray byte costs that character and not the whole paste.
+pub(crate) fn read_text(mut reader: impl Read) -> String {
+    let mut bytes = Vec::new();
+    let _ = reader.read_to_end(&mut bytes);
+    String::from_utf8_lossy(&bytes).into_owned()
 }
 
 impl Dispatch<wl_registry::WlRegistry, ()> for Wl {

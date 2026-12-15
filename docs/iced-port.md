@@ -785,6 +785,33 @@ iced, staged so the QML tree stays shippable until the iced one reaches parity.
      window that made it clears the seat too. The menu's Paste is live for another client's files.
      Off Wayland there is no data device and the clipboard is the window's own, as before. Driven
      headless with two iced windows and wl-copy and wl-paste standing in for another client.
+   - **One data device per window, because Hyprland talks to the first (2026-12-15, after the
+     operator dragged a folder onto `_archive` and nothing happened).** iced's text clipboard is
+     smithay-clipboard, which binds a `wl_data_device` of its own on the window's connection as soon
+     as the seat has a keyboard; dnd.rs bound its own a few milliseconds later (measured: 6 ms).
+     Hyprland 0.57.2's `CWLDataDeviceProtocol::dataDeviceForClient` answers with the FIRST device a
+     client made, and enter, motion, drop and selection all go to that one alone, so on Hyprland
+     dnd.rs never saw a drag enter the window, its own included: every drop was lost, and Ctrl+V
+     never saw another client's files either. Sway sends to every device a client made, which is
+     why the headless suite stayed green. `vendor/clipboard_wayland` makes iced's clipboard start no
+     device: `dnd.rs` installs `selection.rs` `TextClip`, which offers and reads text on the window's
+     one device, and smithay-clipboard starts only where nothing is installed: the chooser, at
+     window creation as upstream (started on its first Ctrl+V it had seen no keyboard and lost that
+     paste and the first copy), and a window with no data device. Text is offered under
+     smithay's three UTF-8 types and not X11's `STRING`, which is Latin-1, and read lossily, so one
+     stray byte costs a character rather than the paste. A text copy replacing the window's copied
+     rows still clears the window's copy, as smithay's taking the selection did. Driven headless: a
+     second window opened on a seat that already has a keyboard makes one `get_data_device` (the
+     released 0.3.8 makes two, smithay's first), text another client copied pastes into the search
+     line and its Ctrl+C reaches every client, and the chooser's first Ctrl+V and Ctrl+C both land.
+     // corner: a paste reads another client's text through `read_offer`, so it waits `READ_LIMIT`
+     (2 s) at most: a source slower than that pastes nothing, where smithay-clipboard froze the
+     window until it answered, and froze it for good on a source that never closed. And Flea's own
+     text copies are now served from dnd.rs's thread, which a foreign drag's Enter holds for up to
+     that same 2 s while it reads the drag's uri-list, and up to 4 s for a shelf drag, which carries
+     its token as well and is read one type after the other; another client pasting Flea's text in
+     that moment waits for it, as a paste of Flea's copied files already did. **Not driven:** a drop on Hyprland itself, which has no headless
+     mode to run beside the operator's session.
    - **The scroll into view, fixed after stage 9.** Pane.showRow is
      `positionViewAtIndex(view, ListView.Contain)`: the least scroll that shows the row, a row above
      the screen to its top edge and a row below it to its bottom edge. The pane sent the second as an

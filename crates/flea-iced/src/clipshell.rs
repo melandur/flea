@@ -48,7 +48,8 @@ impl Flea {
         self.run(vec![Effect::Send(Request::Transfer { moving: cut, paths, dest })])
     }
 
-    // Another client took the selection: this window's copy is no longer what Ctrl+V means. The
+    // The selection was replaced, by another client or by a text copy in this window's own fields:
+    // this window's copy is no longer what Ctrl+V means. The
     // split's panes share one clipboard, which follows the focus, so both are cleared.
     pub(crate) fn selection_lost(&mut self) -> Task<Message> {
         self.pane.ops.clipboard = None;

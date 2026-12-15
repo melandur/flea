@@ -354,6 +354,8 @@ fn main() -> iced::Result {
     if std::env::args().nth(1).as_deref() == Some("--pick") {
         return picker::launch();
     }
+    // dnd.rs installs the text clipboard on the window's one data device, so iced must not start one.
+    clipboard_wayland::defer();
     iced::application(boot::boot, Flea::update, Flea::view)
         .title("Flea")
         .subscription(Flea::subscription)

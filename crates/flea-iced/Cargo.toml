@@ -32,6 +32,8 @@ roxmltree = "0.20"
 # these versions, client_system included.
 wayland-client = "0.31"
 wayland-backend = { version = "0.3", features = ["client_system"] }
+# iced's Wayland text clipboard, patched below, so dnd.rs can hand it the window's one data device.
+clipboard_wayland = { path = "vendor/clipboard_wayland" }
 
 # The PDF test writes its own two-page fixture through cairo, which only a test needs.
 [dev-dependencies]
@@ -49,3 +51,6 @@ strip = true
 # 26.3 started listing first on Hyprland, which washed the whole window out. vendor/README.md.
 [patch.crates-io]
 iced_wgpu = { path = "vendor/iced_wgpu" }
+# clipboard_wayland 0.2.2 made to start no data device of its own: Hyprland sends a client's drag and
+# selection events to its first data device only, which took every drop away from dnd.rs's.
+clipboard_wayland = { path = "vendor/clipboard_wayland" }
