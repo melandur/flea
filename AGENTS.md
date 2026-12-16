@@ -4420,11 +4420,16 @@ names have twins carrying the same MIME type.
   weight 50, and `lookup("cert.pem")` resolves to `application/pkcs7-mime`, the first
   of the eleven in the file.
 
-- `scan.rs`: an entry the directory iterator itself cannot read (`fs::read_dir`'s
-  per-entry `Result` came back `Err`) is dropped by `.flatten()` and never reaches the
-  listing. An entry that read fine but whose `file_type()` call then fails is kept, as
-  a file (`unwrap_or(false)`), because the entry itself is real even if the type
-  lookup raced it. Two different failures, two different outcomes, on purpose.
+- `scan.rs`: a read error part-way through a directory (`fs::read_dir`'s per-entry `Result`
+  came back `Err`) fails the listing with a `scan` error. It used to be dropped by `.flatten()`,
+  on the reasoning that one unreadable entry should not cost the rest, and that reasoning was
+  wrong about std: on Linux that `Err` is not one entry but the read itself failing, and the
+  iterator ends at it, so the listing came back cut short at that point and was drawn as if it
+  were whole. On a flaky mount that is a folder with files missing and nothing said. An entry
+  that read fine but whose `file_type()` call then fails is still kept, as a file, because the
+  entry itself is real even if the type lookup raced it. `search.rs` keeps the old leniency on
+  purpose: a search is a best effort over many directories, and one of them failing does not
+  spend the rest. Ported from upstream `815c41c3f`, whose own form of it is a raw `readdir` loop.
 - `meta.rs`: a row that existed during `scan` but is gone by the time `stat_range`
   reaches it (deleted, renamed) reports `size: 0, mtime: 0, mode: 0` rather than
   failing the whole window; one vanished file should not blank the screen.

@@ -49,7 +49,8 @@ impl Search {
 
     fn read_one(&mut self, rel: &str, listing: &mut Listing) {
         let dir = if rel.is_empty() { self.root.clone() } else { self.root.join(rel) };
-        // corner: an unreadable directory is skipped in silence, exactly as scan.rs's phase one skips an unreadable entry.
+        // corner: an unreadable directory is skipped in silence, and one whose read fails part-way keeps
+        // what it had: a search is a best effort over many directories, where one listing (scan.rs) fails.
         let rd = match std::fs::read_dir(&dir) {
             Ok(rd) => rd,
             Err(_) => return,

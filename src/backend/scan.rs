@@ -13,21 +13,37 @@ pub fn scan(path: &str, hidden: bool) -> Result<(Listing, f64), FleaError> {
         Err(e) => return Err(from_io("scan", path, &e)),
     };
     let mut l = Listing::new();
-    // corner: unreadable entries skip, typeless ones become files, see AGENTS.md.
-    // corner: a non-UTF8 name goes lossy here and then cannot be stat'd, see AGENTS.md.
-    for entry in rd.flatten() {
-        let name = entry.file_name();
+    let kind = |e: &fs::DirEntry| e.file_type().ok().map(|kind| (kind.is_dir(), kind.is_symlink()));
+    fill(&mut l, hidden, rd, |e| e.file_name(), kind).map_err(|e| from_io("scan", path, &e))?;
+    Ok((l, t.elapsed().as_secs_f64() * 1000.0))
+}
+
+// The loop apart from where its entries come from, so a test can hand it a read that fails.
+// A read error part-way through fails the listing. std ends the stream at the first one, so skipping
+// it drew a folder cut short there as if it were whole, which on a flaky mount is files gone unsaid.
+// corner: a typeless entry becomes a file, see AGENTS.md.
+// corner: a non-UTF8 name goes lossy here and then cannot be stat'd, see AGENTS.md.
+fn fill<E>(
+    l: &mut Listing,
+    hidden: bool,
+    entries: impl Iterator<Item = std::io::Result<E>>,
+    name: impl Fn(&E) -> std::ffi::OsString,
+    kind: impl Fn(&E) -> Option<(bool, bool)>,
+) -> std::io::Result<()> {
+    for entry in entries {
+        let entry = entry?;
+        let name = name(&entry);
         let name = name.to_string_lossy();
         // corner: a dot-prefixed name is dropped before any stat, so a hidden directory costs nothing when hidden is false.
         if !hidden && name.starts_with('.') {
             continue;
         }
-        let file_type = entry.file_type().ok();
+        let (is_dir, is_symlink) = kind(&entry).unwrap_or((false, false));
         let index = l.len();
-        l.push(&name, file_type.is_some_and(|kind| kind.is_dir()));
-        l.spans[index].is_symlink = file_type.is_some_and(|kind| kind.is_symlink());
+        l.push(&name, is_dir);
+        l.spans[index].is_symlink = is_symlink;
     }
-    Ok((l, t.elapsed().as_secs_f64() * 1000.0))
+    Ok(())
 }
 
 // The st_mode of a path whose listing failed. The stat outlives the denial: /root answers mode
@@ -88,6 +104,25 @@ mod tests {
         assert_eq!(e.where_, "scan");
         assert_eq!(e.path, path);
         assert!(!e.msg.is_empty());
+    }
+
+    // The read that fails after two good entries is what a flaky mount hands back: EIO part-way, and
+    // then std ends the stream. The listing must fail, and not come back holding the two it had.
+    #[test]
+    fn a_read_that_fails_part_way_fails_the_listing_instead_of_cutting_it_short() {
+        let eio = || std::io::Error::from_raw_os_error(5);
+        let name = |e: &(&str, bool)| std::ffi::OsString::from(e.0);
+        let kind = |e: &(&str, bool)| Some((e.1, false));
+        let mut l = Listing::new();
+        let broken = vec![Ok(("a.txt", false)), Ok(("sub", true)), Err(eio())];
+        let e = fill(&mut l, false, broken.into_iter(), name, kind).unwrap_err();
+        assert_eq!(e.raw_os_error(), Some(5), "the read's own error is what comes back");
+
+        // The same entries with no error fill the listing, so the failure above is the error's doing.
+        let mut l = Listing::new();
+        let whole: Vec<std::io::Result<(&str, bool)>> = vec![Ok(("a.txt", false)), Ok(("sub", true)), Ok((".hidden", false))];
+        fill(&mut l, false, whole.into_iter(), name, kind).unwrap();
+        assert_eq!((l.len(), l.name(0), l.is_dir(0), l.name(1), l.is_dir(1)), (2, "a.txt", false, "sub", true));
     }
 
     #[test]
