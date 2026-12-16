@@ -89,3 +89,21 @@ fn separators_typed_into_the_fields_are_not_written_twice() {
     assert_eq!(f.uri(), "sftp://submit02.example.ch/");
     assert!(f.complete());
 }
+
+// The connect dialog stops a user with no password before trying anything, except on sftp, where
+// the first attempt is made with a key and so with no password at all.
+#[test]
+fn only_sftp_may_be_tried_with_a_user_and_no_password() {
+    for (protocol, wants) in [("SMB", true), ("FTPS", true), ("WebDAV", true), ("SFTP", false)] {
+        let mut f = form(protocol, "h");
+        assert!(f.spec().credentials, "{protocol} takes a user");
+        assert!(!f.wants_password_first(), "{protocol}: no user typed, nothing to ask for");
+        f.user = "u".into();
+        assert_eq!(f.wants_password_first(), wants, "{protocol} with a user and no password");
+        f.password = "pw".into();
+        assert!(!f.wants_password_first(), "{protocol}: a typed password is never asked for again");
+    }
+    let mut n = form("NFS", "h");
+    n.user = "u".into();
+    assert!(!n.wants_password_first(), "NFS takes no credentials at all");
+}

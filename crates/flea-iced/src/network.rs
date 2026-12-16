@@ -56,6 +56,8 @@ pub(crate) struct Opening {
     // A helper refusal held until gio info has had its say: the sentence, and whether the
     // password itself was refused and should be forgotten.
     pub(crate) auth_failure: Option<(String, bool)>,
+    // This open's plain mount is an sftp key attempt, so its failure is a missing credential.
+    pub(crate) keyless: bool,
 }
 
 #[derive(Debug, Default)]

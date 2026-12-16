@@ -1339,6 +1339,22 @@ with it off, the prompt comes straight away, since nothing of Flea's was ever pu
 that has to fail first would only delay it. The in-process `_passwords` map is unchanged either way:
 it is what stops one dialog asking twice, and it never outlives the window.
 
+**An sftp place is the exception, in the iced window: it is mounted with no secret first.** gvfs's
+sftp backend runs the ssh binary, so a key in `~/.ssh`, an agent or `ssh_config` can answer with no
+prompt at all, and asking first meant a saved `sftp://user@host` place could never be opened by a
+key. `crates/flea-iced/src/mounts.rs` `keyless` names the scheme, and `netopen.rs` takes the plain
+`gio mount` leg for such a place whatever the switch says. Only when that attempt has failed is the
+credential wanted, and that is a request and not a failure: a password the window already holds for
+the place goes to the helper by itself, and otherwise the dialog opens on "Enter the password to
+mount this location." with nothing marked as failed. The check sits ahead of the bare-root listing,
+which cannot authenticate either, and it is sftp's alone, so an SMB root still lists its shares. A
+password typed into the dialog is not held back for a key attempt. The connect dialog lets an sftp
+user with no password through for the same reason (`form.rs` `wants_password_first`). Ported from
+upstream `01cd2e1f2` and its follow-up in `db035de0b`; trying the held password without asking is
+this fork's own. // corner: `ui/NetworkMounts.qml` was not changed, so the QML window still asks
+first; and a host that is down now ends on the password request rather than on a connect failure,
+because `gio mount` exits 2 for both and its sentence is gvfsd's to translate.
+
 **A directory's name is drawn as the filesystem holds it, with no trailing slash.** The operator's
 ruling of 2026-09-18, reversing FleaWindow.html's own decoration, which `ui/List.qml` turned on for
 every listing row through `ui/Row.qml`'s `dirSuffix`. Both are gone rather than made a setting: the

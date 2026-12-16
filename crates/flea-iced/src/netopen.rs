@@ -11,6 +11,9 @@ use crate::sentence::{connect_failure, identity_question};
 // The helper's own deadline: `timeout` answered 124 for it in QML, and a TimedOut here says the same.
 pub const AUTH_TIMEOUT_MS: u64 = 35000;
 
+// What a place says when it needs a password it was not given: a request, never a failure.
+const ASK: &str = "Enter the password to mount this location.";
+
 pub fn helper() -> String {
     std::env::var("FLEA_GIO_AUTH").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "/usr/lib/flea/flea-gio-auth".into())
 }
@@ -56,27 +59,23 @@ impl Network {
         self.generation += 1;
         self.opening_uri = Some(normal.clone());
         let password = request.as_ref().map(|(_, p)| p.clone()).filter(|p| !p.is_empty());
-        self.opening = Some(Opening { uri: normal.clone(), label: label.to_string(), mount_failed: false, request, auth_failure: None });
+        // An sftp place is mounted once with no secret before one is asked for (mounts::keyless). A
+        // password typed into the dialog is the exception: that one goes to the helper at once.
+        let keyless = password.is_none() && mounts::keyless(uri) && mounts::credentialed(uri);
+        self.opening = Some(Opening { uri: normal.clone(), label: label.to_string(), mount_failed: false, request, auth_failure: None, keyless });
         if mounted {
             return self.leg(Leg::Info, argv(&["gio", "info", &normal]));
         }
-        if password.is_some() || mounts::credentialed(uri) {
+        if !keyless && (password.is_some() || mounts::credentialed(uri)) {
             let password = password.or_else(|| self.passwords.get(&normal).cloned()).unwrap_or_default();
             if password.is_empty() {
                 // With the keyring in use a plain mount reads it first; only a failure asks.
                 if self.remember_passwords {
                     return self.leg(Leg::Mount, argv(&["gio", "mount", uri]));
                 }
-                return self.finish_or_ask(false, "Enter the password to mount this location.".into(), String::new(), false);
+                return self.finish_or_ask(false, ASK.into(), String::new(), false);
             }
-            let store = if self.remember_passwords { "permanent" } else { "never" };
-            let mut cmd = vec![helper(), normal.clone(), store.to_string()];
-            // The trust is spent by this attempt; a second question means a second key to look at.
-            if self.trusted.remove(&normal) {
-                cmd.push("trust".into());
-            }
-            self.leg_running = true;
-            return vec![Effect::Auth(self.generation, cmd, format!("{password}\n"))];
+            return self.auth(password);
         }
         let mount = if uri.to_ascii_lowercase().starts_with("smb://") {
             argv(&["gio", "mount", "--anonymous", uri])
@@ -84,6 +83,19 @@ impl Network {
             argv(&["gio", "mount", uri])
         };
         self.leg(Leg::Mount, mount)
+    }
+
+    // One tools/flea-gio-auth run for the place being opened, the password on its stdin.
+    fn auth(&mut self, password: String) -> Vec<Effect> {
+        let Some(uri) = self.opening.as_ref().map(|o| o.uri.clone()) else { return vec![] };
+        let store = if self.remember_passwords { "permanent" } else { "never" };
+        let mut cmd = vec![helper(), uri.clone(), store.to_string()];
+        // The trust is spent by this attempt; a second question means a second key to look at.
+        if self.trusted.remove(&uri) {
+            cmd.push("trust".into());
+        }
+        self.leg_running = true;
+        vec![Effect::Auth(self.generation, cmd, format!("{password}\n"))]
     }
 
     fn leg(&mut self, which: Leg, argv: Vec<String>) -> Vec<Effect> {
@@ -192,10 +204,22 @@ impl Network {
                     Ran::Exited(Some(0), text) => mounts::local_path(text),
                     _ => String::new(),
                 };
-                let open = self.opening.as_ref().unwrap();
+                let open = self.opening.as_mut().unwrap();
                 if !path.is_empty() {
                     out.extend(self.finish_or_ask(true, String::new(), String::new(), false));
                     out.push(Effect::Opened(path));
+                } else if open.mount_failed && open.keyless {
+                    // A refused key attempt is a missing credential and not a refused location. It
+                    // stays ahead of the listing below, which cannot authenticate either. A password
+                    // this window already holds for the place is tried before anyone is asked.
+                    open.keyless = false;
+                    open.mount_failed = false;
+                    let held = self.passwords.get(&open.uri).cloned().unwrap_or_default();
+                    if held.is_empty() {
+                        out.extend(self.finish_or_ask(false, ASK.into(), String::new(), false));
+                    } else {
+                        out.extend(self.auth(held));
+                    }
                 } else if mounts::is_bare_root(&open.uri) {
                     let uri = open.uri.clone();
                     out.extend(self.leg(Leg::List, argv(&["gio", "list", &uri])));

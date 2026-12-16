@@ -68,10 +68,89 @@ fn a_refused_mount_and_an_empty_location_say_different_things() {
 #[test]
 fn a_credentialed_place_with_no_password_asks_for_one_unless_the_keyring_is_used() {
     let mut n = Network::new(false);
-    let out = n.open("sftp://u@h/home/u", false, "h");
-    assert_eq!(out, vec![Effect::AskPassword { uri: "sftp://u@h/home/u".into(), label: "h".into(), password: String::new(), reason: "Enter the password to mount this location.".into(), failed: false }]);
+    let out = n.open("smb://u@h/share", false, "h");
+    assert_eq!(out, vec![ask("smb://u@h/share", "")]);
     let mut n = Network::new(true);
-    assert_eq!(legs(&n.open("sftp://u@h/home/u", false, "h"))[0].1, vec!["gio".to_string(), "mount".into(), "sftp://u@h/home/u".into()]);
+    assert_eq!(legs(&n.open("smb://u@h/share", false, "h"))[0].1, vec!["gio".to_string(), "mount".into(), "smb://u@h/share".into()]);
+}
+
+const SFTP: &str = "sftp://u@h/home/u";
+
+// The neutral request for a password: the reason is a prompt and `failed` is false.
+fn ask(uri: &str, password: &str) -> Effect {
+    Effect::AskPassword { uri: uri.into(), label: "h".into(), password: password.into(), reason: "Enter the password to mount this location.".into(), failed: false }
+}
+
+// gvfs's sftp backend is the ssh binary, so a key or an agent may be all the server wants: the place
+// is mounted with no secret first, and nobody is asked for a password a key would have answered.
+#[test]
+fn an_sftp_place_is_tried_with_a_key_before_any_password_is_asked_for() {
+    let mut n = Network::new(false);
+    let out = n.open(SFTP, false, "h");
+    assert_eq!(legs(&out), vec![(Leg::Mount, vec!["gio".into(), "mount".into(), SFTP.into()])]);
+    assert_eq!(out.len(), 1, "nothing is asked and no helper runs before the key attempt: {out:?}");
+    n.leg_done(n.generation, Leg::Mount, ok(""));
+    let out = n.leg_done(n.generation, Leg::Info, ok("local path: /run/user/1000/gvfs/sftp:host=h,user=u/home/u\n"));
+    assert!(out.contains(&Effect::Opened("/run/user/1000/gvfs/sftp:host=h,user=u/home/u".into())));
+    assert!(!out.iter().any(|e| matches!(e, Effect::AskPassword { .. })), "a key that worked asks for nothing: {out:?}");
+}
+
+// Only once that attempt has failed is the credential asked for, as a request and not as a failure;
+// and it is asked ahead of the bare-root listing, which cannot authenticate either.
+#[test]
+fn a_refused_key_attempt_asks_for_the_password_and_reports_no_failure() {
+    for uri in [SFTP, "sftp://u@h/"] {
+        let mut n = Network::new(false);
+        n.open(uri, false, "h");
+        n.leg_done(n.generation, Leg::Mount, Ran::Exited(Some(2), String::new()));
+        let out = n.leg_done(n.generation, Leg::Info, Ran::Exited(Some(1), String::new()));
+        assert!(out.contains(&ask(uri, "")), "{uri}: {out:?}");
+        assert!(!out.iter().any(|e| matches!(e, Effect::Message(_, true))), "{uri}: a missing password is not an error: {out:?}");
+        assert!(legs(&out).is_empty(), "{uri}: nothing more runs until a password arrives: {out:?}");
+        assert!(!n.busy());
+    }
+    // An sftp address that names no user was never asked for a password first, and still is not.
+    let mut n = Network::new(false);
+    n.open("sftp://h/srv", false, "h");
+    n.leg_done(n.generation, Leg::Mount, Ran::Exited(Some(2), String::new()));
+    let out = n.leg_done(n.generation, Leg::Info, Ran::Exited(Some(1), String::new()));
+    assert!(out.contains(&Effect::Message("Connect failed: network location was refused".into(), true)));
+}
+
+// A password this window already holds for the place is the fallback: tried by itself after the key
+// attempt, with nobody asked. One typed into the dialog is not a fallback and goes first.
+#[test]
+fn a_held_password_follows_the_key_attempt_and_a_typed_one_goes_first() {
+    let mut n = Network::new(false);
+    n.passwords.insert(SFTP.into(), "held".into());
+    assert_eq!(legs(&n.open(SFTP, false, "h"))[0].0, Leg::Mount);
+    n.leg_done(n.generation, Leg::Mount, Ran::Exited(Some(2), String::new()));
+    let out = n.leg_done(n.generation, Leg::Info, Ran::Exited(Some(1), String::new()));
+    let (cmd, input) = auth(&out).expect("the held password goes to the helper");
+    assert_eq!((&cmd[1..], input.as_str()), (&[SFTP.to_string(), "never".into()][..], "held\n"));
+    assert!(!out.iter().any(|e| matches!(e, Effect::AskPassword { .. })));
+    // The helper's refusal is then the ordinary one: said, forgotten, and asked again as a failure.
+    n.auth_done(n.generation, Ran::Exited(Some(1), String::new()));
+    let out = n.leg_done(n.generation, Leg::Info, Ran::Exited(Some(1), String::new()));
+    assert!(out.iter().any(|e| matches!(e, Effect::AskPassword { failed: true, .. })), "{out:?}");
+    assert!(!n.passwords.contains_key(SFTP), "a refused password is forgotten");
+    assert!(auth(&out).is_none() && legs(&out).is_empty(), "and nothing loops: {out:?}");
+
+    let mut n = Network::new(false);
+    let out = n.save_location(SFTP, "h", "typed", "network-1");
+    assert_eq!(auth(&out).map(|(_, input)| input), Some("typed\n".into()));
+    assert!(legs(&out).is_empty(), "a typed password is not held back for a key attempt: {out:?}");
+}
+
+// The dialog's own attempt with a user and no password: tried with a key, and answered in the
+// dialog with the request for a password when that fails.
+#[test]
+fn the_dialogs_own_keyless_attempt_is_answered_with_the_request_for_a_password() {
+    let mut n = Network::new(false);
+    assert_eq!(legs(&n.save_location(SFTP, "h", "", "network-1"))[0].0, Leg::Mount);
+    n.leg_done(n.generation, Leg::Mount, Ran::Exited(Some(2), String::new()));
+    let out = n.leg_done(n.generation, Leg::Info, Ran::Exited(Some(1), String::new()));
+    assert!(out.contains(&Effect::Completed { id: "network-1".into(), uri: SFTP.into(), success: false, reason: "Enter the password to mount this location.".into() }), "{out:?}");
 }
 
 // tests/ui.sh case_sharebrowser's stub, here against the real argv the legs run: it answers
@@ -142,8 +221,13 @@ fn a_password_goes_to_the_helper_on_stdin_and_a_success_completes_the_dialogs_re
     let out = n.leg_done(n.generation, Leg::Info, ok("local path: /run/u/gvfs/sftp:host=h\n"));
     assert!(out.contains(&Effect::Completed { id: "network-1".into(), uri: "sftp://u@h/home/u".into(), success: true, reason: String::new() }));
     assert!(out.contains(&Effect::Opened("/run/u/gvfs/sftp:host=h".into())));
-    // Remembered for this window: the next open of the same place does not ask.
-    assert!(auth(&n.open("sftp://u@h/home/u", false, "h")).is_some());
+    // Remembered for this window: the next open of the same place does not ask. On sftp the key
+    // attempt still comes first, and the held password follows it by itself.
+    assert_eq!(legs(&n.open("sftp://u@h/home/u", false, "h"))[0].0, Leg::Mount);
+    n.leg_done(n.generation, Leg::Mount, Ran::Exited(Some(2), String::new()));
+    let out = n.leg_done(n.generation, Leg::Info, Ran::Exited(Some(1), String::new()));
+    assert_eq!(auth(&out).map(|(_, input)| input), Some("s3cret\n".into()));
+    assert!(!out.iter().any(|e| matches!(e, Effect::AskPassword { .. })), "{out:?}");
 }
 
 #[test]

@@ -101,6 +101,13 @@ pub fn credentialed(uri: &str) -> bool {
         && crate::protocols::authority(uri).contains('@')
 }
 
+// sftp is the one of those whose credential need not be a password: gvfs's sftp backend runs the ssh
+// binary, so a key, an agent or ssh_config can answer with no prompt at all. Such a place is mounted
+// once with no secret before any is asked for.
+pub fn keyless(uri: &str) -> bool {
+    uri.to_ascii_lowercase().starts_with("sftp://")
+}
+
 // A root-only remote mount covers the saved paths under it; SMB stays share-specific.
 pub fn address_mount_covers(live: &str, saved: &str) -> bool {
     let (live, saved) = (normalize(live), normalize(saved));

@@ -125,6 +125,13 @@ impl Form {
     }
 
     // Protocols.uri: "" while the host or port is not valid; a default port is never written.
+    // A user with no password is refused before anything is tried, except on sftp, where the first
+    // attempt carries no secret because a key or an agent may be all the server wants.
+    pub fn wants_password_first(&self) -> bool {
+        self.spec().credentials && !self.user.trim().trim_matches('@').trim().is_empty()
+            && self.password.is_empty() && !crate::mounts::keyless(&self.uri())
+    }
+
     pub fn uri(&self) -> String {
         let (host, port) = (clean_host(&self.host), self.port.trim());
         if !valid_host(host) || !valid_port(port) {
