@@ -34,32 +34,51 @@ const STAT_THREADS: usize = 8;
 
 // Phase 2 stats only what a window asked for, see AGENTS.md "Two-phase listing".
 pub fn stat_range(base: &Path, l: &Listing, start: usize, count: usize) -> (Vec<Meta>, f64) {
-    stat_range_at(base, l, start, count, SLOW_STAT_MS)
+    stat_range_with(base, l, start, count, SLOW_STAT_MS, &|| threads_help(base), &meta_one)
 }
 
-// slow_ms is the per-row cost above which the rest of the range goes to threads; tests pass 0 or infinity.
-fn stat_range_at(base: &Path, l: &Listing, start: usize, count: usize, slow_ms: f64) -> (Vec<Meta>, f64) {
+// The lifetime lets a test's stat borrow what it records into; an alias without one means 'static.
+type StatOne<'a> = dyn Fn(&Path, &str) -> Meta + Sync + 'a;
+
+// fat lookups hold a per-superblock mutex, so threads on a vfat or exfat stick only contend, and a
+// cold one is slow enough to reach here. Asked only once a pass has proved slow, so a local listing
+// never pays for it: one stat of the folder and one read of the mount table, never a statfs, which
+// can stall on nfs or rclone.
+fn threads_help(base: &Path) -> bool {
+    let dev = std::fs::metadata(base).map(|m| m.dev()).unwrap_or(0);
+    let body = std::fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
+    threaded_for_fstype(super::mountinfo::fstype_for_dev(dev, &body).as_deref())
+}
+
+// Sample input: Some("vfat") answers false, Some("nfs") and None answer true.
+fn threaded_for_fstype(fstype: Option<&str>) -> bool {
+    !matches!(fstype, Some("vfat") | Some("exfat"))
+}
+
+// slow_ms is the per-row cost above which the rest of the range goes to threads. Tests pass 0 or
+// infinity for it, their own verdict on the filesystem, and their own stat.
+fn stat_range_with(base: &Path, l: &Listing, start: usize, count: usize, slow_ms: f64, threads_help: &dyn Fn() -> bool, stat: &StatOne<'_>) -> (Vec<Meta>, f64) {
     let t = Instant::now();
     let end = start.saturating_add(count).min(l.len());
     let start = start.min(end);
     let probe_end = start.saturating_add(PROBE_ROWS).min(end);
     let mut out = Vec::with_capacity(end - start);
     for i in start..probe_end {
-        out.push(meta_one(base, l.name(i)));
+        out.push(stat(base, l.name(i)));
     }
     let per_row_ms = t.elapsed().as_secs_f64() * 1000.0 / (probe_end - start).max(1) as f64;
-    if per_row_ms >= slow_ms && end - probe_end > 1 {
-        out.extend(stat_parallel(base, l, probe_end, end));
+    if per_row_ms >= slow_ms && end - probe_end > 1 && threads_help() {
+        out.extend(stat_parallel(base, l, probe_end, end, stat));
     } else {
         for i in probe_end..end {
-            out.push(meta_one(base, l.name(i)));
+            out.push(stat(base, l.name(i)));
         }
     }
     (out, t.elapsed().as_secs_f64() * 1000.0)
 }
 
 // Contiguous chunks, joined in order, so the rows come back exactly as the serial walk returns them.
-fn stat_parallel(base: &Path, l: &Listing, start: usize, end: usize) -> Vec<Meta> {
+fn stat_parallel(base: &Path, l: &Listing, start: usize, end: usize, stat: &StatOne<'_>) -> Vec<Meta> {
     let threads = STAT_THREADS.min(end - start);
     let chunk = (end - start).div_ceil(threads);
     std::thread::scope(|s| {
@@ -67,7 +86,7 @@ fn stat_parallel(base: &Path, l: &Listing, start: usize, end: usize) -> Vec<Meta
             .map(|k| {
                 let from = (start + k * chunk).min(end);
                 let to = (from + chunk).min(end);
-                (from, to, s.spawn(move || (from..to).map(|i| meta_one(base, l.name(i))).collect::<Vec<Meta>>()))
+                (from, to, s.spawn(move || (from..to).map(|i| stat(base, l.name(i))).collect::<Vec<Meta>>()))
             })
             .collect();
         let mut out = Vec::with_capacity(end - start);
@@ -160,13 +179,61 @@ mod tests {
             std::fs::write(d.join(&name), vec![b'x'; n]).expect("fixture");
             l.push(&name, false);
         }
-        let (serial, _) = stat_range_at(d.path(), &l, 3, 50, f64::INFINITY);
-        let (threaded, _) = stat_range_at(d.path(), &l, 3, 50, 0.0);
+        let (serial, _) = stat_range_with(d.path(), &l, 3, 50, f64::INFINITY, &|| true, &meta_one);
+        let (threaded, _) = stat_range_with(d.path(), &l, 3, 50, 0.0, &|| true, &meta_one);
         assert_eq!(serial.len(), 50);
         let sizes = |m: &[Meta]| m.iter().map(|x| (x.size, x.mode, x.mtime)).collect::<Vec<_>>();
         assert_eq!(sizes(&threaded), sizes(&serial));
         assert_eq!(threaded[0].size, 3, "row 3 first, in listing order");
         assert_eq!(threaded[49].size, 52);
+    }
+
+    // The rows name no file: the injected stat answers for them, and records the thread it ran on.
+    #[test]
+    fn a_slow_fat_pass_stays_serial_while_any_other_slow_pass_threads() {
+        use std::collections::HashSet;
+        use std::sync::Mutex;
+        let d = TestDir::new("statfatserial");
+        let mut l = Listing::new();
+        for n in 0..16 {
+            l.push(&format!("f{:02}", n), false);
+        }
+        let run = |threads: bool| {
+            let seen: Mutex<HashSet<std::thread::ThreadId>> = Mutex::new(HashSet::new());
+            let stat = |_: &Path, name: &str| {
+                seen.lock().unwrap().insert(std::thread::current().id());
+                Meta { size: name[1..].parse().unwrap_or(0), mtime: 1, mode: 0o100644, target_is_dir: false, target: String::new(), dev: 0 }
+            };
+            let (metas, _) = stat_range_with(d.path(), &l, 0, 16, 0.0, &|| threads, &stat);
+            assert_eq!((metas.len(), metas[0].size, metas[15].size), (16, 0, 15));
+            let threads_seen = seen.lock().unwrap().len();
+            threads_seen
+        };
+        assert_eq!(run(false), 1, "a slow vfat or exfat pass must not pay for threads");
+        assert!(run(true) > 1, "any other slow pass keeps the threads");
+    }
+
+    #[test]
+    fn a_fast_pass_never_asks_which_filesystem_it_is_on() {
+        let (d, l) = fixture("statfastgate");
+        let asked = std::cell::Cell::new(0);
+        let gate = || {
+            asked.set(asked.get() + 1);
+            true
+        };
+        let (metas, _) = stat_range_with(d.path(), &l, 0, l.len(), f64::INFINITY, &gate, &meta_one);
+        assert_eq!(metas.len(), l.len());
+        assert_eq!(asked.get(), 0, "a local listing reads no mount table");
+    }
+
+    #[test]
+    fn only_vfat_and_exfat_stay_serial() {
+        assert!(!threaded_for_fstype(Some("vfat")), "vfat stays serial");
+        assert!(!threaded_for_fstype(Some("exfat")), "exfat stays serial");
+        for other in ["fuse.gvfsd-fuse", "fuse.rclone", "cifs", "nfs4", "ext4", "btrfs"] {
+            assert!(threaded_for_fstype(Some(other)), "{other} keeps the threads");
+        }
+        assert!(threaded_for_fstype(None), "a device the mount table does not name keeps the threads");
     }
 
     fn fixture(tag: &str) -> (TestDir, Listing) {
