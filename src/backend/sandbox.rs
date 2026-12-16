@@ -15,6 +15,11 @@ const BWRAP_FLAGS: &[&str] = &[
     "--die-with-parent",
     "--new-session",
     "--clearenv",
+    // Upstream #156: with no locale bsdtar cannot convert a member name that is not ASCII, so it skips
+    // the entry or exits 1 and an extract published nothing. After --clearenv, or it is wiped too.
+    "--setenv",
+    "LC_ALL",
+    "C.UTF-8",
     // Issue #17, CoreyH's second report: glibc gives each thread that mallocs its own arena and
     // reserves 64 MiB of address space for it whatever it uses, up to eight per core. The tools in
     // here thread on the core count, so a 32-core box reserves the whole 2 GiB cap in arenas alone
@@ -246,6 +251,43 @@ print("over=" + reserve(OVER_MIB))
         assert!(joined.contains("--ro-bind /usr /usr"));
         assert!(joined.contains("--proc /proc"));
         assert!(joined.contains("--dev /dev"));
+    }
+
+    // The pin is present and survives --clearenv, in both wrappers.
+    #[test]
+    fn the_jail_pins_a_utf8_locale_after_clearing_the_environment() {
+        let got = wrap(&inner(), Path::new("/in/a.mp4"), Path::new("/out"));
+        let cleared = got.iter().position(|a| a == "--clearenv").expect("--clearenv");
+        let locale = got.iter().position(|a| a == "LC_ALL").expect("LC_ALL");
+        assert_eq!(got[locale + 1], "C.UTF-8");
+        assert!(cleared < locale, "--clearenv must precede the locale or it clears it too");
+        let readonly = wrap_readonly(&inner(), Path::new("/in/a.mp4"));
+        assert!(readonly.windows(2).any(|w| w[0] == "LC_ALL" && w[1] == "C.UTF-8"));
+    }
+
+    // The fixture is built by the host's bsdtar under a pinned locale; the jailed read is what is asserted.
+    #[test]
+    fn a_real_jailed_bsdtar_reads_a_member_name_that_is_not_ascii() {
+        if crate::backend::sandboxprobe::skipped() { return; }
+        let d = crate::backend::testdir::TestDir::new("jaillocale");
+        let member = "Grüße Março.txt";
+        d.file(member, "x");
+        let archive = d.join("names.zip");
+        let built = std::process::Command::new("bsdtar").env("LC_ALL", "C.UTF-8")
+            .args(["-a", "-c", "-f", &archive.to_string_lossy(), "-C", &d.path().to_string_lossy(), member])
+            .status();
+        let built = match built {
+            Ok(status) => status,
+            // A missing bsdtar is a missing prerequisite, so it skips; nothing else is a skip.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                std::io::Write::write_all(&mut std::io::stderr(), b"SKIP backend::sandbox::tests::a_real_jailed_bsdtar_reads_a_member_name_that_is_not_ascii: no bsdtar on this box, so the fixture cannot be built\n").ok();
+                return;
+            }
+            Err(e) => panic!("bsdtar could not be started: {}", e),
+        };
+        assert!(built.success(), "bsdtar failed to build the fixture archive");
+        let listed = sandboxed_output(&["bsdtar", "-tf", &archive.to_string_lossy()], &archive);
+        assert_eq!(listed.trim_end(), member, "the jailed listing lost or mangled the name");
     }
 
     // Runs the production argv for real, so the number below is the one the kernel enforced and not the one the argv asked for; bwrap and prlimit are hard runtime dependencies here.
