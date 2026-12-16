@@ -1857,12 +1857,47 @@ all, because which floor a timed-out walk reaches depends on what the page cache
 `/usr/lib` answered 1.4 GB cold and 3.3 GB warm — and remembering one would freeze an arbitrary
 number for the session.
 
-Two more traps the same shape. `refuses()` answers for the walk *root*, so a walk of `/home`
-descends into a cloud mount two levels down without ever asking again: `unbounded_mounts()`
-collects every such mount point once per walk and `walk_into` refuses to enter one. And the type
-list is named rather than a `fuse.` prefix, which refused mergerfs, gocryptfs, bindfs and
-squashfuse — all local and bounded — along with the cloud mounts. An unlisted slow mount is no
+Two more traps the same shape. `root_of()` answers for the walk *root*, so a walk of `/home`
+descended into a cloud mount two levels down without ever asking again. **A size is now of one
+filesystem, the way `du -x` counts it**: `mountinfo::mounts_below` collects every mount point below
+the root once per walk, whatever is mounted there, and `walk_into` passes each one before it stats
+it and marks the total partial. That is upstream `881a016f1`'s rule and P3.1's in
+`docs/safety-review-2026-09.md`, read off the mount table rather than off `statx`, which this crate
+would need a second FFI struct for. The stat matters as much as the entry: std's `metadata` is
+`statx` without `AT_NO_AUTOMOUNT`, which mounts an idle automount point, and a dead server can hang
+the stat of its own root. A row that is itself an automount point with nothing mounted on it answers
+a floor of zero and no count, unopened and unstatted, which is why `dirsize::walk_dated` and not
+`dirsizereq.rs` reads the mtime a remembered size is checked against. The root is resolved first,
+S62 in `docs/safety-review-2026-09-findings.md`, because the table names real paths and a pane can
+be standing in a folder it reached through a link. And the type list behind `Root::Refused` is named
+rather than a `fuse.` prefix, which refused mergerfs, gocryptfs, bindfs and squashfuse — all local
+and bounded — along with the cloud mounts. An unlisted slow mount that is the row itself is no
 longer a hazard, only slow: one deadline, off the loop, and never remembered.
+
+Measured on this box's own `/` on 2026-12-16, the old binary against the new: `mnt` went from a
+floor of 425.9 GB to one of 14 bytes, because the disk mounted at `/mnt/storage` is its own row's to
+measure; `var` from 5.4 GB to 520 MB, for the three subvolumes mounted under it; `run` from 7.3 GB
+to 12 MB; and `dev` from an exact 22073 bytes to a floor of 21993. All but `dev` were floors before.
+// corner: no automount was driven. This box has one, `/proc/sys/fs/binfmt_misc`, with its
+filesystem already mounted on it, so every automount case is a fixture handed a mount table. And
+the listing's own row stat still mounts an idle automount point that is a row of the folder being
+listed: that is upstream `dff9a9039`, and it is not here.
+
+**A deep search passes the same mounts, less the local disks.** `search.rs` still ticks on the
+request loop, so one `getdents` that never returns leaves the window deaf, S18 in the same review.
+`Search::new` reads the mount table once, and the walk does not descend into a mount point below
+its root whose visible filesystem is a kernel interface (`mountinfo::is_virtual`, upstream
+`ce98b1125`'s list), an automount point with nothing mounted on it, or one of the unbounded types
+above. The mount point is still matched as a row; another local disk is still walked, so a search
+of `/` reaches `/home`; and the folder a search was pointed at is always read, so a share is
+searched from inside it. A shallow search reads no table at all. Measured here on a search of
+`/run/user/1000`, which holds the gvfs mount with an SFTP share on it and the document portal: the
+old binary was ten minutes into the share, asleep in `request_wait_answer`, when it was killed, and
+the new one answered in 1 ms with 241 entries scanned. A search of `/dev` for `ptmx` went from 2
+matches and 776 scanned to 1 and 764, with `pts`, `mqueue` and `hugepages` passed.
+// corner: nothing tells the operator that a mount was passed, because `searched` carries no field
+for it; and pointed AT an indirect automount map that lists its unmounted keys, the walk still opens
+each key and so mounts it.
 
 `dirsize_running` is cleared in exactly one place, on the report coming back, so a worker wedged in
 a `getdents` that never returns would hold it true forever and no `dirsize` would be answered again

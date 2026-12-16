@@ -5,26 +5,87 @@ use std::path::{Path, PathBuf};
 
 // Sample: `2 1 0:9 / /home/pi/My\040Drive rw - fuse.rclone remote: rw`; longest enclosing mount wins after octal unescaping.
 pub(crate) fn mount_type_in(path: &Path, body: &str) -> Option<String> {
-    let mut best: Option<(usize, String)> = None;
-    for line in body.lines() {
-        let fields: Vec<&str> = line.split_whitespace().collect();
-        let split = match fields.iter().position(|field| *field == "-") {
-            Some(value) => value,
-            None => continue,
-        };
-        if fields.len() <= split + 1 || fields.len() < 5 {
-            continue;
-        }
-        let mount = PathBuf::from(OsString::from_vec(unescape(fields[4])));
+    let mut best: Option<(usize, &str)> = None;
+    for (mount, kind) in body.lines().filter_map(mount_and_kind) {
         if !path.starts_with(&mount) {
             continue;
         }
         let depth = mount.components().count();
         if best.as_ref().map(|(old, _)| depth >= *old).unwrap_or(true) {
-            best = Some((depth, fields[split + 1].to_string()));
+            best = Some((depth, kind));
         }
     }
-    best.map(|(_, kind)| kind)
+    best.map(|(_, kind)| kind.to_string())
+}
+
+// One line's mount point, decoded, and its filesystem type; None for a line that carries neither.
+fn mount_and_kind(line: &str) -> Option<(PathBuf, &str)> {
+    let fields: Vec<&str> = line.split_whitespace().collect();
+    let split = fields.iter().position(|field| *field == "-")?;
+    if fields.len() <= split + 1 || fields.len() < 5 {
+        return None;
+    }
+    Some((PathBuf::from(OsString::from_vec(unescape(fields[4]))), fields[split + 1]))
+}
+
+// A mount whose server can simply stop answering. A walk's deadline is checked between entries, so
+// one getdents or stat that never returns is not bounded by it at all: /home/melandur/TresoritDrive
+// (fuse.tresoritfs) burned the whole ceiling on every visit and `du` on it does not finish in 25 s.
+//
+// Named rather than taken by a `fuse.` prefix, which was the first shape of this and refused every
+// local FUSE filesystem with it: mergerfs, gocryptfs, bindfs and squashfuse are bounded, and a home
+// on one would have shown no folder size at all. An unlisted slow mount is not a hazard any more,
+// only slow: it costs one deadline, off the loop, and a partial answer is never remembered.
+pub(crate) fn is_unbounded(kind: &str) -> bool {
+    matches!(
+        kind,
+        "nfs" | "nfs4" | "cifs" | "smb3" | "smbfs" | "afs" | "ceph" | "glusterfs" | "davfs" | "ftp"
+            | "sshfs"
+            | "fuse.sshfs"
+            | "fuse.rclone"
+            | "fuse.s3fs"
+            | "fuse.davfs2"
+            | "fuse.tresoritfs"
+            | "fuse.dropbox"
+            | "fuse.onedriver"
+            | "fuse.mega"
+            | "fuse.gvfsd-fuse"
+            | "fuse.portal"
+    )
+}
+
+// An automount point with nothing mounted on it yet. Opening one is what mounts it, so a walk that
+// only passes by must never open it: a folder size or a search is not a request to mount a share.
+pub(crate) const AUTOFS: &str = "autofs";
+
+// Kernel interfaces drawn as directories, where nothing a search looks for lives, and autofs with
+// them for the reason above. The list is upstream's, from its own search walk.
+pub(crate) fn is_virtual(kind: &str) -> bool {
+    matches!(
+        kind,
+        "proc" | "sysfs" | "devtmpfs" | "devpts" | "cgroup" | "cgroup2" | "pstore" | "bpf" | "tracefs"
+            | "debugfs" | "securityfs" | "configfs" | "efivarfs" | "hugetlbfs" | "mqueue" | "autofs"
+            | "rpc_pipefs"
+    )
+}
+
+// Every mount point whose VISIBLE filesystem `wanted` accepts. Two mounts can share one point, an
+// automount and what it mounted over itself, and the later line is the one a walk would enter:
+// measured here, /proc/sys/fs/binfmt_misc is autofs on line 13 of this box's table and binfmt_misc on
+// line 20. The order of the answer is not the table's.
+pub(crate) fn mount_points(body: &str, wanted: impl Fn(&str) -> bool) -> Vec<PathBuf> {
+    let mut visible: std::collections::HashMap<PathBuf, &str> = std::collections::HashMap::new();
+    for (mount, kind) in body.lines().filter_map(mount_and_kind) {
+        visible.insert(mount, kind);
+    }
+    visible.into_iter().filter(|(_, kind)| wanted(kind)).map(|(mount, _)| mount).collect()
+}
+
+// Those of them strictly below `real`, each relative to it, which is how a walk of `real` meets them.
+// Sample input: real /mnt with idle automounts at /mnt/nas and /srv/x answers ["nas"].
+pub(crate) fn mounts_below(real: &Path, body: &str, wanted: impl Fn(&str) -> bool) -> Vec<PathBuf> {
+    let below = |mount: PathBuf| mount.strip_prefix(real).ok().filter(|rest| !rest.as_os_str().is_empty()).map(Path::to_path_buf);
+    mount_points(body, wanted).into_iter().filter_map(below).collect()
 }
 
 // Sample dev: makedev(8,17) is 0x811 and answers "8:17"; the glibc major/minor packing, see sys/sysmacros.h.
@@ -114,6 +175,40 @@ mod tests {
         assert_eq!(fstype_for_dev(46, info).as_deref(), Some("fuse.rclone"));
         assert_eq!(fstype_for_dev(0x812, info), None);
         assert_eq!(fstype_for_dev(0x811, "junk\n8:17\n"), None);
+    }
+
+    // The two binfmt_misc lines are this box's own, shortened: an automount with what it mounted.
+    #[test]
+    fn a_mount_point_is_judged_by_the_filesystem_on_top_of_it() {
+        let info = "28 1 0:26 / /proc rw - proc proc rw\n\
+                    41 28 0:40 / /proc/sys/fs/binfmt_misc rw shared:13 - autofs systemd-1 rw,direct\n\
+                    48 41 0:43 / /proc/sys/fs/binfmt_misc rw shared:19 - binfmt_misc binfmt_misc rw\n\
+                    60 1 0:50 / /mnt/idle\\040share rw - autofs systemd-1 rw,direct\n\
+                    61 1 0:51 / /mnt/data rw - autofs systemd-1 rw,direct\n\
+                    62 61 8:17 / /mnt/data rw - ext4 /dev/sdb1 rw\n\
+                    63 1 0:52 / /mnt/nas rw - nfs4 nas:/x rw\n";
+        let mut idle = mount_points(info, |kind| kind == AUTOFS);
+        idle.sort();
+        assert_eq!(idle, [PathBuf::from("/mnt/idle share")], "only the automount nothing is mounted on");
+        let mut closed = mount_points(info, |kind| is_unbounded(kind) || is_virtual(kind));
+        closed.sort();
+        assert_eq!(closed, ["/mnt/idle share", "/mnt/nas", "/proc"].map(PathBuf::from));
+        assert_eq!(mount_type_in(Path::new("/mnt/data/films"), info).as_deref(), Some("ext4"));
+        assert_eq!(mount_type_in(Path::new("/mnt/idle share"), info).as_deref(), Some("autofs"));
+        assert!(mount_points("junk\n", |_| true).is_empty());
+        let mut below = mounts_below(Path::new("/mnt"), info, |_| true);
+        below.sort();
+        assert_eq!(below, ["data", "idle share", "nas"].map(PathBuf::from), "relative, and never the root itself");
+        assert!(mounts_below(Path::new("/mnt/nas"), info, |_| true).is_empty(), "a mount is not below itself");
+    }
+
+    #[test]
+    fn a_local_filesystem_is_neither_unbounded_nor_virtual() {
+        for kind in ["btrfs", "ext4", "xfs", "vfat", "tmpfs", "fuse.mergerfs", "fuse.gocryptfs"] {
+            assert!(!is_unbounded(kind) && !is_virtual(kind), "{kind} holds files and is walked");
+        }
+        assert!(is_virtual(AUTOFS) && !is_unbounded(AUTOFS));
+        assert!(is_unbounded("fuse.tresoritfs") && is_unbounded("nfs4") && is_virtual("proc") && is_virtual("sysfs"));
     }
 
     #[test]

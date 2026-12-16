@@ -237,6 +237,13 @@ GUI and the TUI both send the folder the pane is standing in, with `shallow` tru
 false for Ctrl+Shift+F. The backend has no notion of home and no scope of its own. A missing
 `shallow` is false, so a client that never names it walks the subtree as it always did.
 
+**The walk does not enter every mount.** Below `path`, a mount point is matched as a row like any
+other name and is not descended into when what is mounted there is a kernel interface (`proc`,
+`sysfs`, `devtmpfs` and their kind), an automount point with nothing mounted on it, or a network
+or cloud mount, the same named types `dirsize` refuses. Another local disk is walked. `path`
+itself is always read whatever it is, so a share is searched by sending its own path. Nothing in
+the reply says that a mount was passed.
+
 **Results are ranked, so the likeliest answer is the first row.** The query being the whole
 name scores highest, then the query starting the name, then the query starting a later word (after
 `/`, `-`, `_`, `.`, a space or on a camelCase hump), and an earlier occurrence beats a later one;
@@ -374,8 +381,16 @@ A directory over its 250&nbsp;ms deadline answers with what it saw, marked `part
 
 A mount whose server can stop answering is refused before it is walked at all, answering its own
 entry marked `partial`: the deadline is only checked between entries, so one `getdents` that
-never returns is not bounded by it. That covers every `fuse.*` type and nfs, cifs, smb3, afs,
-ceph, glusterfs, davfs, ftp and sshfs.
+never returns is not bounded by it. That covers nfs, cifs, smb3, afs, ceph, glusterfs, davfs, ftp
+and sshfs, and the network FUSE types by name: `fuse.sshfs`, `fuse.rclone`, `fuse.s3fs`,
+`fuse.davfs2`, `fuse.tresoritfs`, `fuse.dropbox`, `fuse.onedriver`, `fuse.mega`, `fuse.gvfsd-fuse`
+and `fuse.portal`. A local FUSE filesystem is walked.
+
+**A size is of one filesystem.** A mount point below the directory being measured is passed
+without being opened or stat-ed, whatever is mounted on it, and the answer is then `partial`: that
+mount is its own row's to measure. A directory that is itself an automount point with nothing
+mounted on it answers `bytes` 0, `partial` true and `entries` -1 and is not opened, because
+opening it is what would mount the share.
 
 Answers are remembered **by path**, so they survive a `list` or a sort and returning to a
 directory costs nothing; a row already queued costs nothing extra either.

@@ -1,6 +1,7 @@
 // The subtree walk behind a search request, ticked a slice at a time so a cancel is never blocked.
 use crate::backend::matcher::{rank_order, Matcher};
 use crate::backend::listing::Listing;
+use crate::backend::mountinfo::{is_unbounded, is_virtual, mounts_below};
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -16,6 +17,16 @@ pub struct Search {
     shallow: bool,
     // Directories still to read, each a path relative to root; the empty string is root itself.
     pending: Vec<String>,
+    // Mount points below root that are matched as rows and never read, each relative to root: /proc,
+    // /sys and their kind, where nothing a search looks for lives; an automount point nothing is
+    // mounted on, because reading it is what mounts the share; and a mount whose server can stop
+    // answering, because this walk runs on the request loop and one getdents that never returns
+    // leaves the window deaf (docs/safety-review-2026-09-findings.md S18). Another local disk is
+    // still walked, and root itself is never one of them: the folder a search was pointed at is
+    // always read, so a share is searched by searching from inside it.
+    // corner: pointed AT an indirect automount map that lists its unmounted keys, the walk still
+    // opens each key and so mounts it.
+    closed: Vec<String>,
     // One score per pushed match, in push order, so ranking is a permutation of the listing's spans.
     scores: Vec<i32>,
     pub scanned: usize,
@@ -24,12 +35,28 @@ pub struct Search {
 
 impl Search {
     pub fn new(root: &str, query: &str, hidden: bool, shallow: bool) -> Search {
+        // A shallow search descends nothing, so it has no mount to pass and reads no table.
+        let mountinfo = if shallow { String::new() } else { std::fs::read_to_string("/proc/self/mountinfo").unwrap_or_default() };
+        Search::among(root, query, hidden, shallow, &mountinfo)
+    }
+
+    // The mount table as an argument, so a test can put a mount where the box has none.
+    fn among(root: &str, query: &str, hidden: bool, shallow: bool, mountinfo: &str) -> Search {
+        let root = PathBuf::from(root);
+        let mut closed = Vec::new();
+        if !mountinfo.is_empty() {
+            // The table names real paths, and a pane can be standing in a folder it reached through a link.
+            let real = std::fs::canonicalize(&root).unwrap_or_else(|_| root.clone());
+            let passed = |kind: &str| is_virtual(kind) || is_unbounded(kind);
+            closed.extend(mounts_below(&real, mountinfo, passed).iter().map(|rest| rest.to_string_lossy().into_owned()));
+        }
         Search {
-            root: PathBuf::from(root),
+            root,
             matcher: Matcher::new(query),
             hidden,
             shallow,
             pending: vec![String::new()],
+            closed,
             scores: Vec::new(),
             scanned: 0,
             started: Instant::now(),
@@ -74,7 +101,7 @@ impl Search {
                 self.scores.push(score);
             }
             // corner: a symlink reports its own type here, so a link to a directory is never descended and no loop is possible.
-            if is_dir && !self.shallow {
+            if is_dir && !self.shallow && !self.closed.contains(&child) {
                 self.pending.push(child);
             }
         }
@@ -225,6 +252,59 @@ mod tests {
 
         let (l, _) = walk_all(root(&d), "bench", false);
         assert_eq!(sorted_names(&l), ["sub/bench.txt"]);
+    }
+
+    fn found(root: &std::path::Path, query: &str, mountinfo: &str) -> (Vec<String>, usize) {
+        let mut s = Search::among(root.to_str().unwrap(), query, false, false, mountinfo);
+        let mut l = Listing::new();
+        while !s.step(&mut l) {}
+        (sorted_names(&l), s.scanned)
+    }
+
+    // One table line for `at`, resolved first because the table names real paths.
+    fn mount_line(id: u32, at: &std::path::Path, kind: &str) -> String {
+        format!("{id} 1 0:{id} / {} rw - {kind} src rw\n", std::fs::canonicalize(at).unwrap().display())
+    }
+
+    // Six folders holding the same file. A kernel interface, an automount with nothing on it and a
+    // network share are passed; an automount with a disk on it and another local disk are walked.
+    #[test]
+    fn a_walk_passes_what_it_must_not_open_and_reads_the_one_it_is_pointed_at() {
+        let d = TestDir::new("searchmounts");
+        for dir in ["docs", "proc", "auto", "share", "nas", "disk"] {
+            d.dir(dir);
+            d.file(&format!("{dir}/bench.txt"), "");
+        }
+        let table = mount_line(2, &d.join("proc"), "proc")
+            + &mount_line(3, &d.join("auto"), "autofs")
+            + &mount_line(4, &d.join("share"), "autofs")
+            + &mount_line(5, &d.join("share"), "ext4")
+            + &mount_line(6, &d.join("nas"), "nfs4")
+            + &mount_line(7, &d.join("disk"), "btrfs");
+
+        let (all, scanned_all) = found(d.path(), "bench", "");
+        assert_eq!(all.len(), 6, "with no mounts there, every folder is read: {all:?}");
+        let (passed, scanned) = found(d.path(), "bench", &table);
+        assert_eq!(passed, ["disk/bench.txt", "docs/bench.txt", "share/bench.txt"]);
+        assert_eq!(scanned, scanned_all - 3, "and what is under the three passed mounts was never read");
+
+        assert_eq!(found(d.path(), "auto", &table).0, ["auto"], "the mount point is still a row to find");
+        for pointed_at in ["auto", "proc", "nas"] {
+            assert_eq!(found(&d.join(pointed_at), "bench", &table).0, ["bench.txt"], "pointed at {pointed_at}, the search reads it");
+        }
+    }
+
+    #[test]
+    fn a_walk_pointed_through_a_link_still_knows_the_mounts_under_it() {
+        let d = TestDir::new("searchlinked");
+        d.dir("real");
+        d.dir("real/auto");
+        d.file("real/auto/bench.txt", "");
+        d.file("real/bench.txt", "");
+        std::os::unix::fs::symlink(d.join("real"), d.join("link")).unwrap();
+        let table = mount_line(3, &d.join("real/auto"), "autofs");
+        assert_eq!(found(&d.join("link"), "bench", &table).0, ["bench.txt"]);
+        assert_eq!(found(&d.join("link"), "bench", "").0, ["auto/bench.txt", "bench.txt"]);
     }
 
     #[test]

@@ -126,11 +126,10 @@ pub fn pump_dirsize(out: &mut BufWriter<io::Stdout>, st: &mut State, tx: &Sender
     let tx = tx.clone();
     st.dirsize_running = true;
     thread::spawn(move || {
-        // Read before the walk, so a change made while it ran retires the answer rather than being
-        // baked into it.
-        let mtime = mtime_of(&path);
         let t = Instant::now();
-        let result = dirsize::walk_cancellable(&path, &stop);
+        // The mtime is read before the walk, so a change made while it ran retires the answer rather
+        // than being baked into it, and by the walk itself, which knows not to stat an automount.
+        let (result, mtime) = dirsize::walk_dated(&path, &stop);
         let done = DirSizeDone {
             row,
             path,
