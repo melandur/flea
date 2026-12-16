@@ -2397,6 +2397,18 @@ waits for its consumer.
   `--open` from an absent one.
 - `./tests/budget.sh` asserts `tools/flea-file-budget` itself rejects an oversized
   file and passes a clean tree.
+- `./tests/makepkg-clean.sh` drives the real `makepkg` against the shipped `PKGBUILD`, and never in
+  the checkout: every run is made inside a fixture holding that PKGBUILD beside a `src/` of one
+  stand-in file. **`source=()` makes makepkg's `$srcdir` the tree's own `src/`, so `-C` empties the
+  Rust source before anything is built and `-c` removes it after a successful build**, measured on
+  makepkg 7.1.0 against an export of this tree, 158 files to none both ways. The PKGBUILD therefore
+  refuses the two flags while it is being read, the only point ahead of `-C`'s delete, and only
+  where the directory makepkg is about to clean is this checkout's `src/`: a `BUILDDIR` somewhere
+  else is cleaned as asked, and one that is the parent of a checkout named `flea` is refused too,
+  because makepkg works in `BUILDDIR/<pkgname>/src`. The suite's first checks cut the guard out and
+  require `src/` to be emptied by both roads, because a refusal over a trap that is not there
+  guards nothing. // corner: `-c` has no such control, since makepkg cleans up only after a
+  finished build and the suite builds nothing; its refusal is checked and its damage is not.
 - `./tools/flea-acceptance` is the everything-works battery, and **its checklist is derived at run
   time, never written from memory**: every request in `docs/protocol.md`, every action in
   `keys.toml` (the `[digits]` range included, which binds nine keys no `action =` line names), every

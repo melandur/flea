@@ -45,6 +45,25 @@ options=('!debug')
 # Empty on purpose: with no source array makepkg builds from $startdir, so a clone is the source.
 source=()
 
+# The price of that: makepkg's own $srcdir is $startdir/src, which here is the Rust source tree, and
+# -c and -C remove it. Measured on makepkg 7.1.0 against an export of this tree: -C left src/ with
+# none of its 158 files before anything was built, and -c removed it after a successful build.
+# Refused while this file is being read, because -C deletes before prepare() or build() could object.
+# CLEANUP and CLEANBUILD are makepkg's own names for the two flags, so anything else that reads this
+# file leaves them unset. $srcdir is not set yet, so it is worked out here by makepkg's own rule:
+# a BUILDDIR somewhere else is cleaned as asked, and one that is this checkout's parent is not.
+if (( ${CLEANUP:-0} || ${CLEANBUILD:-0} )); then
+  if [[ ${BUILDDIR:-} -ef ${startdir:-} ]]; then
+    _work=${BUILDDIR:-}/src
+  else
+    _work=${BUILDDIR:-}/$pkgname/src
+  fi
+  if [[ $_work -ef ${startdir:-}/src ]]; then
+    printf '==> ERROR: %s\n' "makepkg -c and -C would delete $_work, which is this checkout's source tree and not a copy of it. Build without them, or point BUILDDIR somewhere else." >&2
+    exit 1
+  fi
+fi
+
 build() {
   # Its own target directory, so a makepkg run never disturbs the checkout's target/.
   export CARGO_TARGET_DIR="$srcdir/target"

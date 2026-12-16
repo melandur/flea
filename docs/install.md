@@ -30,6 +30,13 @@ the tree's `target/` under a benchmark. `check()` runs `cargo test --release`, s
 builds is a package whose suite passed. **Build from a clean tree:** the checkout is the source, so
 uncommitted edits are what gets packaged.
 
+**`makepkg -c` and `makepkg -C` are refused in the checkout.** makepkg's own source directory is
+`src/` beside the PKGBUILD, and here that is the Rust source tree itself, so the two flags that
+clean it would delete the code: `-C` before anything is built and `-c` after the package is made.
+The PKGBUILD stops with one sentence naming the directory instead, and nothing is touched. To
+clean the build, delete `src/target` and `src/target-iced`; to use either flag, give makepkg a
+build directory of its own, `BUILDDIR=/some/other/directory makepkg -C`.
+
 ## What lands on disk
 
 | Path | What it is |
