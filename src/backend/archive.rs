@@ -57,7 +57,7 @@ impl Formats {
         if !self.offers(format) {
             return None;
         }
-        let mut a: Vec<String> = Vec::with_capacity(names.len() + 7);
+        let mut a: Vec<String> = Vec::with_capacity(names.len() + 9);
         a.push(BSDTAR.to_string());
         a.push("-a".to_string());
         a.push("-c".to_string());
@@ -65,11 +65,17 @@ impl Formats {
         a.push(dest.to_string_lossy().to_string());
         a.push("-C".to_string());
         a.push(parent.to_string_lossy().to_string());
+        // bsdtar reads an operand beginning with @ as an archive to copy in, and -C as a directory
+        // change, even after --: measured on 3.8.11, a file named @inner.tar archived the contents of
+        // the inner.tar beside it and exited 0. So every member goes as ./name, which is only ever a
+        // path, and -s strips the ./ again; its S spares a symlink's own target.
+        a.push("-s".to_string());
+        a.push(",^\\./,,S".to_string());
         // Members are relative names from the selection; one that begins with a dash would be read
         // as a bsdtar option (`--use-compress-program` runs an arbitrary program), so option parsing
         // is terminated first, the same way trash.rs does before its own paths.
         a.push("--".to_string());
-        a.extend(names.iter().cloned());
+        a.extend(names.iter().map(|n| format!("./{n}")));
         Some(a)
     }
 
@@ -145,12 +151,12 @@ mod tests {
                                 &["a.txt".to_string(), "b".to_string()]).unwrap();
         assert_eq!(a[0], "bsdtar");
         assert!(a.contains(&"-a".to_string()), "-a is what reads the extension");
-        assert_eq!(a.last().unwrap(), "b");
+        assert_eq!(a.last().unwrap(), "./b");
         // The names are relative, so the archive holds "a.txt" and not "/src/a.txt".
         assert!(!a.iter().any(|s| s.starts_with("/src/")));
         // -C is positional: after the names it applies to nothing and the archive comes out empty.
         let dash_c = a.iter().position(|s| s == "-C").expect("a working directory");
-        let first_name = a.iter().position(|s| s == "a.txt").expect("the first name");
+        let first_name = a.iter().position(|s| s == "./a.txt").expect("the first name");
         assert!(dash_c < first_name, "-C must precede the names it applies to");
     }
 
@@ -162,8 +168,43 @@ mod tests {
                            &["--use-compress-program=sh".to_string(), "ok.txt".to_string()])
             .unwrap();
         let term = a.iter().position(|s| s == "--").expect("a -- terminator before the names");
-        let bad = a.iter().position(|s| s == "--use-compress-program=sh").unwrap();
+        let bad = a.iter().position(|s| s == "./--use-compress-program=sh").unwrap();
         assert!(term < bad, "a dash-leading member must sit after the -- terminator");
+    }
+
+    // Runs the real tool: the names bsdtar gives a meaning of its own to, even after --, are stored as
+    // the files they are. Each trap has its bait beside it, so the old argv fails this three ways.
+    #[test]
+    fn a_member_named_like_a_bsdtar_directive_is_archived_as_the_file_it_is() {
+        let d = crate::backend::testdir::TestDir::new("archdirective");
+        let bait = d.dir("bait");
+        std::fs::write(bait.join("stolen.txt"), "x").expect("bait");
+        let inner = d.join("inner.tar");
+        let built = std::process::Command::new(BSDTAR)
+            .args(["-c", "-f", &inner.to_string_lossy(), "-C", &bait.to_string_lossy(), "stolen.txt"])
+            .status();
+        let built = match built {
+            Ok(status) => status,
+            // A missing bsdtar is a missing prerequisite, so it skips; nothing else is a skip.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                std::io::Write::write_all(&mut std::io::stderr(), b"SKIP backend::archive::tests::a_member_named_like_a_bsdtar_directive_is_archived_as_the_file_it_is: no bsdtar on this box\n").ok();
+                return;
+            }
+            Err(e) => panic!("bsdtar could not be started: {}", e),
+        };
+        assert!(built.success(), "bsdtar failed to build the bait archive");
+        d.file("@inner.tar", "a file whose name starts with an at sign");
+        d.file("-C", "a file named like the directory change");
+        d.file("plain.txt", "y");
+        let names = ["@inner.tar", "-C", "bait", "plain.txt"].map(String::from);
+        let dest = d.join("out.zip");
+        let a = Formats::from_tools(true).compress_argv("zip", &dest, d.path(), &names).unwrap();
+        let made = std::process::Command::new(&a[0]).args(&a[1..]).output().expect("bsdtar runs");
+        assert!(made.status.success(), "the compress failed: {}", String::from_utf8_lossy(&made.stderr));
+        let listed = std::process::Command::new(BSDTAR).args(["-tf", &dest.to_string_lossy()]).output().expect("bsdtar lists");
+        let mut got: Vec<String> = String::from_utf8_lossy(&listed.stdout).lines().map(|l| l.trim_end_matches('/').to_string()).collect();
+        got.sort();
+        assert_eq!(got, ["-C", "@inner.tar", "bait", "bait/stolen.txt", "plain.txt"], "each selected name is stored as itself, with no ./ in front");
     }
 
     #[test]
