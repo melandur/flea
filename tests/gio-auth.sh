@@ -45,6 +45,77 @@ password)
     printf 'Store password? [never/session/permanent] '
     record_answer
     ;;
+smb-domain)
+    printf 'Authentication Required\n'
+    printf 'Enter password for share "container" on "192.168.4.123":\n'
+    printf 'Domain [WORKGROUP]: '
+    record_answer
+    printf '\nPassword: '
+    record_answer
+    printf '\nStore password? [never/session/permanent] '
+    record_answer
+    printf '\n'
+    exit 0
+    ;;
+smb-user)
+    printf 'Authentication Required\n'
+    printf 'Enter user and password for share "container" on "192.168.4.123":\n'
+    printf 'User [someone]: '
+    record_answer
+    printf 'Domain [WORKGROUP]: '
+    record_answer
+    printf 'Password: '
+    record_answer
+    printf '\n'
+    exit 0
+    ;;
+smb-bare)
+    printf 'Authentication Required\n'
+    printf 'Enter user and password for share "container" on "192.168.4.123":\n'
+    printf 'User: '
+    record_answer
+    printf 'Domain: '
+    record_answer
+    printf 'Password: '
+    record_answer
+    printf '\n'
+    exit 0
+    ;;
+smb-header-only)
+    printf 'Authentication Required\n'
+    printf 'Enter password for share "container" on "192.168.4.123":\n'
+    printf 'Domain [WORKGROUP]: '
+    record_answer
+    exit 0
+    ;;
+smb-domain-crlf)
+    printf 'Authentication Required\r\n'
+    printf 'Enter password for share "container" on "192.168.4.123":\r\n'
+    printf 'Domain [WORKGROUP]'
+    sleep 0.1
+    printf ': '
+    sleep 0.1
+    record_answer
+    printf '\r\nPassword:'
+    sleep 0.1
+    printf ' '
+    record_answer
+    printf '\r\nDone.\r\n'
+    exit 0
+    ;;
+passphrase-for-key)
+    printf 'Enter passphrase for key /home/tom/.ssh/id_ed25519: '
+    record_answer
+    printf '\nKey loaded.\n'
+    exit 0
+    ;;
+refused)
+    printf 'Authentication Required\nEnter password for "share":\nPassword: '
+    record_answer
+    printf '\nAuthentication Required\nEnter password for "share":\nPassword: '
+    record_answer
+    exit 2
+    ;;
 no-prompt)
     exit 0
     ;;
@@ -174,5 +245,77 @@ run_helper identity "$received" "$output" never trust
 run_helper identity "$dir/word.received" "$dir/word.output" never yes
 [[ "$?" -eq 2 ]] || { printf 'gio-auth: FAIL a word other than trust was accepted\n'; exit 1; }
 
-printf 'gio-auth: identity=%s certificate=%s no-prompt=%s password=%s once=ok storage=never,permanent,session asked=3,5 trusted=ok redaction=ok\n' \
-    "$identity_status" "$certificate_status" "$no_prompt_status" "$password_status"
+# An SMB sign-in asks for a domain, and with no user in the address for a user too, before it asks
+# for the password, and the line above those prompts itself ends "password for share ... :". The old
+# pattern answered that line, so the secret was typed into Domain or User. Each of those takes its
+# default, an empty line, and the secret reaches the Password prompt alone. The prompt wording is the
+# installed gio's own: User, Domain and Password, each as "Name [default]: " or as "Name: ".
+received="$dir/smb-domain.received"
+output="$dir/smb-domain.output"
+run_helper smb-domain "$received" "$output"
+rc=$?
+[[ "$rc" -eq 0 ]] || { printf 'gio-auth: FAIL smb domain helper=%s\n' "$rc"; exit 1; }
+[[ "$(sed -n '1p' "$received")" == "" ]] \
+    || { printf 'gio-auth: FAIL the domain answer was not its default\n'; exit 1; }
+[[ "$(sed -n '2p' "$received")" == "$fake_secret" && "$(grep -Fxc -- "$fake_secret" "$received")" -eq 1 ]] \
+    || { printf 'gio-auth: FAIL the smb password did not reach the Password prompt exactly once\n'; exit 1; }
+[[ "$(sed -n '3p' "$received")" == never ]] \
+    || { printf 'gio-auth: FAIL the smb storage response was not never\n'; exit 1; }
+[[ ! -s "$output" ]] || { printf 'gio-auth: FAIL the smb domain helper produced output\n'; exit 1; }
+
+for flow in smb-user smb-bare; do
+    received="$dir/$flow.received"
+    output="$dir/$flow.output"
+    run_helper "$flow" "$received" "$output"
+    rc=$?
+    [[ "$rc" -eq 0 ]] || { printf 'gio-auth: FAIL %s helper=%s\n' "$flow" "$rc"; exit 1; }
+    [[ "$(sed -n '1p' "$received")" == "" && "$(sed -n '2p' "$received")" == "" ]] \
+        || { printf 'gio-auth: FAIL %s: the user and the domain did not take their defaults\n' "$flow"; exit 1; }
+    [[ "$(sed -n '3p' "$received")" == "$fake_secret" && "$(grep -Fxc -- "$fake_secret" "$received")" -eq 1 ]] \
+        || { printf 'gio-auth: FAIL %s: the password did not reach the Password prompt exactly once\n' "$flow"; exit 1; }
+    [[ ! -s "$output" ]] || { printf 'gio-auth: FAIL %s helper produced output\n' "$flow"; exit 1; }
+done
+
+# The negative control: with no Password prompt at all, the line that only mentions a password must
+# not take the secret, and a gio that ended without asking for one is still a refusal.
+received="$dir/smb-header-only.received"
+output="$dir/smb-header-only.output"
+run_helper smb-header-only "$received" "$output"
+smb_header_status=$?
+[[ "$smb_header_status" -ne 0 ]] || { printf 'gio-auth: FAIL the header-only flow exited 0\n'; exit 1; }
+! grep -Fq -- "$fake_secret" "$received" \
+    || { printf 'gio-auth: FAIL the header took the secret\n'; exit 1; }
+[[ ! -s "$output" ]] || { printf 'gio-auth: FAIL the header-only helper produced output\n'; exit 1; }
+
+# Prompts split across writes with CRLF endings, which is how a terminal really delivers them.
+received="$dir/smb-domain-crlf.received"
+output="$dir/smb-domain-crlf.output"
+run_helper smb-domain-crlf "$received" "$output"
+rc=$?
+[[ "$rc" -eq 0 ]] || { printf 'gio-auth: FAIL crlf helper=%s\n' "$rc"; exit 1; }
+[[ "$(sed -n '1p' "$received")" == "" && "$(grep -Fxc -- "$fake_secret" "$received")" -eq 1 ]] \
+    || { printf 'gio-auth: FAIL split CRLF prompts were answered wrong\n'; exit 1; }
+[[ ! -s "$output" ]] || { printf 'gio-auth: FAIL the crlf helper produced output\n'; exit 1; }
+
+# ssh's own prompt for an encrypted key keeps its answer, which the old pattern also gave.
+received="$dir/passphrase-for-key.received"
+output="$dir/passphrase-for-key.output"
+run_helper passphrase-for-key "$received" "$output"
+rc=$?
+[[ "$rc" -eq 0 ]] || { printf 'gio-auth: FAIL passphrase helper=%s\n' "$rc"; exit 1; }
+[[ "$(grep -Fxc -- "$fake_secret" "$received")" -eq 1 ]] \
+    || { printf 'gio-auth: FAIL passphrase delivery was not exactly once\n'; exit 1; }
+[[ ! -s "$output" ]] || { printf 'gio-auth: FAIL the passphrase helper produced output\n'; exit 1; }
+
+# A second Password prompt is the server refusing the first answer: the helper stops at 1 and never
+# sends the secret twice.
+received="$dir/refused.received"
+output="$dir/refused.output"
+run_helper refused "$received" "$output"
+refused_status=$?
+[[ "$refused_status" -eq 1 ]] || { printf 'gio-auth: FAIL a second prompt answered %s, not 1\n' "$refused_status"; exit 1; }
+[[ "$(grep -Fxc -- "$fake_secret" "$received")" -eq 1 && ! -s "$output" ]] \
+    || { printf 'gio-auth: FAIL a second prompt was answered or printed\n'; exit 1; }
+
+printf 'gio-auth: identity=%s certificate=%s no-prompt=%s password=%s once=ok storage=never,permanent,session asked=3,5 trusted=ok redaction=ok smb=domain,user,bare header=%s crlf=ok passphrase=ok refused=%s\n' \
+    "$identity_status" "$certificate_status" "$no_prompt_status" "$password_status" "$smb_header_status" "$refused_status"

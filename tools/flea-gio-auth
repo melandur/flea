@@ -78,7 +78,17 @@ expect {
         send -- "$store\r"
         exp_continue
     }
-    -re {(Password|password|Passphrase|passphrase).*:} {
+    # gio asks for a user and a domain before the password when the server wants them, under a line
+    # that ends "... password for share X on Y:". The old pattern took that line for the prompt, so
+    # the password was typed into Domain or User, which a server is sent in clear. Each takes its
+    # default, an empty line; the class is written [^]]* so expect's own glob pre-check still matches.
+    -re {(?i)\m(user|domain)( \[[^]]*\])?: *\r?$} {
+        send -- "\r"
+        exp_continue
+    }
+    # The prompt itself and nothing above it: the keyword directly before the colon, at the end of
+    # what has arrived. The second form is ssh's own wording for an encrypted key.
+    -re {(?i)\m(password|passphrase|Enter passphrase for key [^\r\n]*): *\r?$} {
         if {$password_sent} {
             catch {close}
             catch {wait}
