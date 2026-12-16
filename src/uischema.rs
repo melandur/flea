@@ -39,7 +39,8 @@ pub const DEFAULTS: &str = r#"{
   },
   "keys": "default",
   "display": { "textSize": { "mode": "system" }, "hyprlandIcons": false,
-                "fileTypeColors": false, "theme": "omarchy" },
+                "fileTypeColors": false, "theme": "omarchy",
+                "iconSet": "marks", "iconSize": "medium", "iconWeight": "regular" },
   "menu": { "hidden": ["delete", "openTerminal", "placeMenu", "runScript",
             "moveto", "copyto", "properties", "permissions", "copypath"] },
   "open": { "rules": [] }
@@ -51,8 +52,9 @@ pub const DEFAULTS: &str = r#"{
 // shipped defaults. What the columns are NOW is COLUMN_KEYS below, less the name.
 pub const LEGACY_COLUMNS: [&str; 4] = ["mode", "size", "date", "kind"];
 
-// Omarchy's own textSizeStops, so an override can never land on a size the OEM panel could not produce.
-pub const TEXT_SIZE_STOPS: [f64; 7] = [9.0, 10.0, 11.0, 12.0, 14.0, 16.0, 20.0];
+// Any whole pixel inside Omarchy's own range. It was Omarchy's seven stops until 2026-12-16, when the
+// operator asked for the sizes between them: 13 px was the one their screen wanted.
+pub const TEXT_SIZE_RANGE: (f64, f64) = (9.0, 20.0);
 // A rail narrower than a mark plus a label is not a rail, and one wider than this is a second pane.
 pub const SIDEBAR_STOPS: [f64; 4] = [160.0, 192.0, 224.0, 256.0];
 
@@ -133,7 +135,7 @@ pub const PREVIEW: &[(&str, Rule)] = &[
     ("ctrlZoom", Rule::Bool),
 ];
 
-// mode is "system" or one stop, so there is nowhere to put a free number; see the handoff's Display row.
+// mode is "system" or a whole pixel from 9 to 20, one key, so there is no second value to disagree with it.
 pub const TEXT_SIZE: &[(&str, Rule)] = &[("mode", Rule::TextSize)];
 
 // textSize alone. Window opacity, icon theme and shadows are the compositor's, and Flea mirrors it
@@ -150,6 +152,11 @@ pub const DISPLAY: &[(&str, Rule)] = &[
     ("hyprlandIcons", Rule::Bool),
     ("fileTypeColors", Rule::Bool),
     ("theme", Rule::ThemeId),
+    // The three icon rows of 2026-12-16: Flea's own marks or the desktop's icon theme, how large a
+    // row's icon is drawn, and how heavy a mark's stroke is. Only the iced window reads them.
+    ("iconSet", Rule::Word(&["marks", "system"])),
+    ("iconSize", Rule::Word(&["small", "medium", "large"])),
+    ("iconWeight", Rule::Word(&["light", "regular", "bold"])),
 ];
 
 // hidden is the whole of the Menus section's state: the master row SettingsMenus draws over the six
@@ -331,7 +338,7 @@ mod tests {
         let display: Vec<&str> = d.get("display").and_then(Json::as_object).expect("display").iter().map(|(k, _)| k.as_str()).collect();
         // Window opacity and shadows stay absent: the compositor owns those and Flea mirrors it.
         // The two 0.3.1 rows are Flea's own, because neither has a compositor counterpart at all.
-        assert_eq!(display, ["textSize", "hyprlandIcons", "fileTypeColors", "theme"],
+        assert_eq!(display, ["textSize", "hyprlandIcons", "fileTypeColors", "theme", "iconSet", "iconSize", "iconWeight"],
                    "the compositor still owns opacity and shadows");
         let menu: Vec<&str> = d.get("menu").and_then(Json::as_object).expect("menu").iter().map(|(k, _)| k.as_str()).collect();
         assert_eq!(menu, ["hidden"], "the master row is derived from menu.hidden, not stored beside it");
@@ -357,12 +364,13 @@ mod tests {
         );
     }
 
-    // The rules nothing else reached: an exact stop, a non-empty path, and the four shipped presets.
+    // The rules nothing else reached: a whole pixel in range, a non-empty path, and the four shipped presets.
     #[test]
     fn the_stop_the_preset_and_the_favourites_rules_each_bite_at_their_own_edge() {
         let current = crate::uistate::from_file("{}");
         let takes = |patch: &str| crate::uistate::patched(&current, &jsondoc::parse(patch).expect("patch parses"));
         for good in [r#"{"display":{"textSize":{"mode":"system"}}}"#, r#"{"display":{"textSize":{"mode":9}}}"#,
+                     r#"{"display":{"textSize":{"mode":13}}}"#, r#"{"display":{"textSize":{"mode":20}}}"#,
                      r#"{"keys":"default"}"#,
                      r#"{"places":{"favourites":[]}}"#,
                      r#"{"places":{"driveSize":true,"trashCount":true}}"#,
@@ -370,7 +378,8 @@ mod tests {
                      r#"{"places":{"rail":"hidden"}}"#, r#"{"places":{"rail":"shown"}}"#] {
             assert!(takes(good).is_ok(), "{} is a value its key takes", good);
         }
-        for (bad, named) in [(r#"{"display":{"textSize":{"mode":13}}}"#, "display.textSize.mode"),
+        for (bad, named) in [(r#"{"display":{"textSize":{"mode":8}}}"#, "display.textSize.mode"),
+                             (r#"{"display":{"textSize":{"mode":21}}}"#, "display.textSize.mode"),
                              (r#"{"display":{"textSize":{"mode":14.5}}}"#, "display.textSize.mode"),
                              (r#"{"display":{"textSize":{"mode":"14"}}}"#, "display.textSize.mode"),
                              (r#"{"display":{"textSize":{"mode":"override"}}}"#, "display.textSize.mode"),

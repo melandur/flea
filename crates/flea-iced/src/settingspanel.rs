@@ -220,7 +220,7 @@ impl Flea {
         }
     }
 
-    // stepRowValue: Follow and Override swap, the ruler steps a stop, a choice walks its values.
+    // stepRowValue: Follow and Override swap, the ruler steps a pixel, a choice walks its values.
     pub(crate) fn panel_step(&mut self, index: usize, direction: isize) -> Task<Message> {
         let rows = self.panel_rows();
         let Some(r) = rows.get(index).cloned().filter(settings::focusable) else { return Task::none() };
@@ -247,6 +247,10 @@ impl Flea {
     // A choice's own segment, clicked: that value, not the next one.
     pub(crate) fn panel_pick(&mut self, index: usize, value: usize) -> Task<Message> {
         let rows = self.panel_rows();
+        // A size clicked on the ruler is an override at that size, whether or not one was already held.
+        if let Some(px) = rows.get(index).filter(|r| r.kind == Kind::Ruler).and_then(|r| r.stops.get(value)) {
+            return self.panel_write(json!({ "display": { "textSize": { "mode": px } } }));
+        }
         let Some(r) = rows.get(index).filter(|r| settings::focusable(r) && r.kind == Kind::Choice) else { return Task::none() };
         self.panel.cursor = index;
         if r.id == "textMode" {

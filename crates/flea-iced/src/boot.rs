@@ -12,6 +12,10 @@ pub(crate) fn boot() -> (Flea, Task<Message>) {
     let prefs = prefs::Prefs::load(&bin);
     crate::marks::read_rounding();
     crate::marks::set_round(prefs.hyprland_icons);
+    crate::marks::set_look(&prefs.icon_size, &prefs.icon_weight);
+    if prefs.icon_system {
+        crate::icontheme::prime();
+    }
     let home = std::env::var("HOME").unwrap_or_else(|_| "/".into());
     let argv = std::env::args().nth(1);
     let start = prefs.start_path(&home, argv.as_deref());

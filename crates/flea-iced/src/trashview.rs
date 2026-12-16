@@ -120,7 +120,7 @@ impl Flea {
                     let marked = t.is_selected(&r.uri);
                     let mark = if r.directory { "folder" } else { marks::glyph_for(&r.icon) };
                     let cells = row![
-                        svg(marks::handle(mark, p.foreground)).width(MARK).height(MARK),
+                        svg(marks::handle(mark, p.foreground)).width(marks::size()).height(marks::size()),
                         text(trash::name(&r.original).to_string()).size(TEXT_PX).color(p.foreground).width(Length::Fill).wrapping(text::Wrapping::None),
                         text(trash::location(&r.original, &self.rail.home)).size(TEXT_PX).color(p.foreground).width(LOCATION_W).align_x(iced::Right).wrapping(text::Wrapping::None),
                         text(trash::deleted(&r.deleted)).size(TEXT_PX).color(p.foreground).width(DELETED_W).align_x(iced::Right).wrapping(text::Wrapping::None),

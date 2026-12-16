@@ -94,8 +94,8 @@ pub fn row_height(density: &str) -> f32 {
 // The metrics in metrics.rs are the ones a 14 px Omarchy base draws (bodySmall 13 on a 37 px row).
 pub const BASE_PX: f32 = 14.0;
 
-// Theme.sizeRatio, applied to the whole window as iced's own scale: the stored stop, landed on the
-// nearest of Omarchy's seven, or Omarchy's own base while following it, over the base the metrics
+// Theme.sizeRatio, applied to the whole window as iced's own scale: the stored size, held to
+// Omarchy's 9 to 20 px, or Omarchy's own base while following it, over the base the metrics
 // were taken at. Type, spacing and marks all scale with it, which is what deriving every token from
 // the size in force does in Theme.qml; the monitor's scale stays the compositor's, applied on top.
 pub fn ui_scale(stored: Option<u32>, omarchy_base: u32) -> f32 {
@@ -134,8 +134,9 @@ mod tests {
         assert_eq!(ui_scale(None, 14), 1.0);
         assert_eq!(ui_scale(None, 12), 12.0 / 14.0);
         assert_eq!(ui_scale(Some(20), 14), 20.0 / 14.0);
-        // A hand-written 13 lands on the nearest stop, the smaller one on a tie.
-        assert_eq!(ui_scale(Some(13), 14), 12.0 / 14.0);
+        // A size between Omarchy's stops is drawn as itself, and one past the range at its end.
+        assert_eq!(ui_scale(Some(13), 14), 13.0 / 14.0);
+        assert_eq!(ui_scale(Some(40), 14), 20.0 / 14.0);
     }
 
     #[test]

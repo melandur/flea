@@ -160,7 +160,7 @@ impl Flea {
         let here = !e.path.is_empty() && e.path == self.pane.path;
         let ink = if here { p.accent } else { p.foreground };
         let mut line = row![
-            svg(marks::handle(e.glyph, if here { p.accent } else { p.dim })).width(MARK).height(MARK),
+            svg(marks::handle(e.glyph, if here { p.accent } else { p.dim })).width(marks::size()).height(marks::size()),
             text(elide(&e.label, self.rail.width)).color(ink).wrapping(iced::widget::text::Wrapping::None).width(Length::Fill),
         ]
         .spacing(10)

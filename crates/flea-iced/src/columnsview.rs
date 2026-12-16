@@ -6,7 +6,7 @@
 use crate::columns::{child_path, parent_path, tapped_neighbour};
 use crate::view::PaneView;
 use crate::wire::Row;
-use crate::{format, list_id, marks, Flea, Message, MARK, PAD_X, RENAME_ID, TEXT_PX};
+use crate::{format, list_id, marks, Flea, Message, PAD_X, RENAME_ID, TEXT_PX};
 use iced::widget::{column, container, mouse_area, row, scrollable, space, svg, text, text_input, Column};
 use iced::{Color, Element, Length, Task};
 
@@ -119,8 +119,13 @@ impl Flea {
     fn column_line<'a>(&'a self, r: &Row, ink: Color, lifted: bool, cursor: bool, size: Option<String>, selected: bool) -> Element<'a, Message> {
         let p = self.palette;
         let mark_ink = if cursor { p.accent } else { p.muted };
+        let px = marks::size();
+        let mark: Element<'a, Message> = match crate::icontheme::for_row(self.prefs.icon_system, &r.i, r.p, false) {
+            Some(icon) => crate::icontheme::draw(icon, px),
+            None => svg(marks::handle(marks::glyph_for_row(&r.i, r.p, &r.n, r.d, false), mark_ink)).width(px).height(px).into(),
+        };
         let mut line = row![
-            svg(marks::handle(marks::glyph_for_row(&r.i, r.p, &r.n, r.d, false), mark_ink)).width(MARK).height(MARK),
+            mark,
             text(r.n.clone()).color(ink).width(Length::Fill).wrapping(text::Wrapping::None),
         ]
         .spacing(8)

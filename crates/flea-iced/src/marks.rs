@@ -6,7 +6,7 @@ use iced::widget::svg;
 use iced::Color;
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use crate::tables;
 
@@ -102,6 +102,21 @@ pub fn read_rounding() {
     WINDOWS_ROUNDED.store(n > 0, Ordering::Relaxed);
 }
 
+// display.iconSize and display.iconWeight, held as tenths so one atomic carries each: the size a
+// row's mark is drawn at and the stroke on the 24-unit grid. Medium and regular are what shipped.
+static SIZE_TENTHS: AtomicU32 = AtomicU32::new(174);
+static STROKE_TENTHS: AtomicU32 = AtomicU32::new(20);
+
+pub fn set_look(size: &str, weight: &str) {
+    SIZE_TENTHS.store(match size { "small" => 140, "large" => 210, _ => 174 }, Ordering::Relaxed);
+    STROKE_TENTHS.store(match weight { "light" => 15, "bold" => 26, _ => 20 }, Ordering::Relaxed);
+}
+
+// The size a row's mark is drawn at; the chrome's own marks keep metrics::MARK.
+pub fn size() -> f32 {
+    SIZE_TENTHS.load(Ordering::Relaxed) as f32 / 10.0
+}
+
 fn round() -> bool {
     WANT_ROUND.load(Ordering::Relaxed) && WINDOWS_ROUNDED.load(Ordering::Relaxed)
 }
@@ -109,16 +124,23 @@ fn round() -> bool {
 thread_local! {
     // One handle per mark and colour, so iced's raster cache keys on the same handle every frame:
     // a new handle each frame would rasterise the same mark again, row after row.
-    static HANDLES: RefCell<HashMap<(&'static str, [u8; 4], bool), svg::Handle>> = RefCell::new(HashMap::new());
+    static HANDLES: RefCell<HashMap<(&'static str, [u8; 4], bool, u32), svg::Handle>> = RefCell::new(HashMap::new());
 }
+
+// A folder is the one mark drawn filled, a soft wash of its own ink under the outline, so a
+// directory reads apart from a file before the shape is read; asked for on 2026-12-16.
+const FOLDER_WASH: &str = "0.3";
 
 // One lucide mark as an SVG document: the Omarchy cut of square caps and mitered joins, or round
 // ones under Hyprland-aware icons.
-pub fn svg_doc(mark: &str, rgb: [u8; 3], round: bool) -> String {
+pub fn svg_doc(mark: &str, rgb: [u8; 3], round: bool, stroke_tenths: u32) -> String {
     let [r, g, b] = rgb;
+    let ink = format!("#{r:02x}{g:02x}{b:02x}");
     let (cap, join) = if round { ("round", "round") } else { ("square", "miter") };
+    let fill = if mark == "folder" { format!(r#"fill="{ink}" fill-opacity="{FOLDER_WASH}""#) } else { r#"fill="none""#.to_string() };
     format!(
-        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#{r:02x}{g:02x}{b:02x}" stroke-width="2" stroke-linecap="{cap}" stroke-linejoin="{join}"><path d="{}"/></svg>"##,
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" {fill} stroke="{ink}" stroke-width="{}" stroke-linecap="{cap}" stroke-linejoin="{join}"><path d="{}"/></svg>"##,
+        stroke_tenths as f32 / 10.0,
         path_for(mark)
     )
 }
@@ -126,15 +148,16 @@ pub fn svg_doc(mark: &str, rgb: [u8; 3], round: bool) -> String {
 pub fn handle(mark: &'static str, colour: Color) -> svg::Handle {
     let rgba = colour.into_rgba8();
     let round = round();
+    let stroke = STROKE_TENTHS.load(Ordering::Relaxed);
     HANDLES.with(|h| {
         h.borrow_mut()
-            .entry((mark, rgba, round))
+            .entry((mark, rgba, round, stroke))
             .or_insert_with(|| {
                 let [r, g, b, _] = rgba;
                 if let Some(doc) = crate::brands::svg(mark, &format!("#{r:02x}{g:02x}{b:02x}")) {
                     return svg::Handle::from_memory(doc.into_bytes());
                 }
-                svg::Handle::from_memory(svg_doc(mark, [r, g, b], round).into_bytes())
+                svg::Handle::from_memory(svg_doc(mark, [r, g, b], round, stroke).into_bytes())
             })
             .clone()
     })

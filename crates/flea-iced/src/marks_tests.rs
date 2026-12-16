@@ -37,8 +37,27 @@ fn colours_follow_the_vendored_table() {
 
 #[test]
 fn hyprland_aware_icons_round_the_caps_and_joins_and_the_omarchy_cut_squares_them() {
-    let square = svg_doc("file", [1, 2, 3], false);
+    let square = svg_doc("file", [1, 2, 3], false, 20);
     assert!(square.contains(r#"stroke-linecap="square""#) && square.contains(r#"stroke-linejoin="miter""#) && square.contains("#010203"));
-    let round = svg_doc("file", [1, 2, 3], true);
+    let round = svg_doc("file", [1, 2, 3], true, 20);
     assert!(round.contains(r#"stroke-linecap="round""#) && round.contains(r#"stroke-linejoin="round""#));
+}
+
+#[test]
+fn a_folder_is_washed_with_its_own_ink_and_no_other_mark_is_filled() {
+    let folder = svg_doc("folder", [1, 2, 3], false, 20);
+    assert!(folder.contains(r##"fill="#010203" fill-opacity="0.3""##), "{folder}");
+    for mark in ["file", "file-text", "archive", "symlink"] {
+        assert!(svg_doc(mark, [1, 2, 3], false, 20).contains(r#"fill="none""#), "{mark}");
+    }
+}
+
+#[test]
+fn the_weight_is_the_stroke_and_the_size_is_one_of_three() {
+    assert!(svg_doc("file", [1, 2, 3], false, 20).contains(r#"stroke-width="2""#));
+    assert!(svg_doc("file", [1, 2, 3], false, 26).contains(r#"stroke-width="2.6""#));
+    set_look("large", "bold");
+    assert_eq!(size(), 21.0);
+    set_look("nonsense", "nonsense");
+    assert_eq!(size(), 17.4);
 }

@@ -681,8 +681,24 @@ directory. It ships off. A hint is only ever `ui/js/Keymap.js` `hintFor`, which 
 `keys.toml`, so no surface can advertise a key nothing is bound to, and no chord depends on the
 setting: the keymap is read by `Focus.handleKey` and this value is read by nobody in that path.
 
-**`display.textSize.mode` is `"system"` or one Omarchy stop**, one of 9, 10, 11, 12, 14, 16 and 20.
-It is one key and not two, so there is nowhere for a free number to be stored.
+**`display.textSize.mode` is `"system"` or a whole pixel from 9 to 20.** It was one of Omarchy's
+seven stops, 9, 10, 11, 12, 14, 16 and 20, until the operator asked on 2026-12-16 for the sizes
+between them; the range is still Omarchy's. It is one key and not two. The iced window draws any of
+the twelve and its ruler takes a click. // corner: the QML window still snaps to the seven
+(`ui/js/TextSize.js`), so a stored 13 draws there at 12.
+
+**`display.iconSet`, `display.iconSize` and `display.iconWeight` are the iced window's icon rows**,
+the operator's ask of 2026-12-16, in Settings > Display > Icons. `iconSize` is `small`, `medium` or
+`large`, 14, 17.4 and 21 px for a row's mark in the listing, the columns, the rail and the Trash;
+`iconWeight` is `light`, `regular` or `bold`, a stroke of 1.5, 2 or 2.6 on the 24-unit grid for every
+mark the window draws. `crates/flea-iced/src/marks.rs` `set_look` holds both. `iconSet` is `marks`
+or `system`: `crates/flea-iced/src/icontheme.rs` resolves the row's own freedesktop icon name through
+the theme `gsettings` names, its `Inherits` chain and hicolor, and draws that file in the list, the
+columns and the grid; a name no theme carries keeps its mark. A folder mark is drawn with a 0.3 wash
+of its own ink. // corner: the QML window reads none of the three; the rail and the chooser keep
+Flea's marks under `system`, because their rows carry lucide names and not freedesktop ones; a theme
+changed while the window is open is read at the next launch; and none of it was looked at in a
+running window when it was written.
 
 **The write is a temp plus a rename, never a truncation**, created at mode 0600 in the `open()` call
 inside a directory created at 0700, and a symbolic link at either the file or the lock is refused

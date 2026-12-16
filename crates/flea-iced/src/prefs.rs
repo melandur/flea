@@ -62,6 +62,11 @@ pub struct Prefs {
     pub key_hints: bool,
     // display.hyprlandIcons: the marks round their caps and joins when Hyprland rounds its windows.
     pub hyprland_icons: bool,
+    // display.iconSet, iconSize and iconWeight: the desktop's icon theme in place of the marks, and
+    // the two words marks::set_look turns into a pixel size and a stroke width.
+    pub icon_system: bool,
+    pub icon_size: String,
+    pub icon_weight: String,
 }
 
 impl Default for Prefs {
@@ -110,6 +115,9 @@ impl Default for Prefs {
             address_bar: "breadcrumb".into(),
             key_hints: false,
             hyprland_icons: false,
+            icon_system: false,
+            icon_size: "medium".into(),
+            icon_weight: "regular".into(),
         }
     }
 }
@@ -174,6 +182,9 @@ impl Prefs {
             address_bar: v.pointer("/addressBar").and_then(Value::as_str).unwrap_or("breadcrumb").to_string(),
             key_hints: v.pointer("/keyHints").and_then(Value::as_bool) == Some(true),
             hyprland_icons: v.pointer("/display/hyprlandIcons").and_then(Value::as_bool) == Some(true),
+            icon_system: v.pointer("/display/iconSet").and_then(Value::as_str) == Some("system"),
+            icon_size: v.pointer("/display/iconSize").and_then(Value::as_str).unwrap_or("medium").to_string(),
+            icon_weight: v.pointer("/display/iconWeight").and_then(Value::as_str).unwrap_or("regular").to_string(),
         }
     }
 

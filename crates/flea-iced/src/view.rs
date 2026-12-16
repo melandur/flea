@@ -319,9 +319,11 @@ impl Flea {
     // The icon slot: the thumbnail when the pane holds a decoded one, the row's mark otherwise. One
     // slot either way, so the row's geometry never depends on which of the two it draws.
     fn icon<'a>(&'a self, pane: &'a Pane, i: usize, r: &wire::Row) -> Element<'a, Message> {
-        let slot = container(match pane.thumb_file(i).and_then(|f| self.decoded.get(f)) {
-            Some(h) => Element::from(image(h.clone()).width(ICON_SLOT).height(ICON_SLOT)),
-            None => {
+        let themed = crate::icontheme::for_row(self.prefs.icon_system, &r.i, r.p, false);
+        let slot = container(match (pane.thumb_file(i).and_then(|f| self.decoded.get(f)), themed) {
+            (Some(h), _) => Element::from(image(h.clone()).width(ICON_SLOT).height(ICON_SLOT)),
+            (None, Some(icon)) => crate::icontheme::draw(icon, (marks::size() * 1.15).min(ICON_SLOT)),
+            (None, None) => {
                 let p = self.palette;
                 let tier = pane.file_type_colours;
                 let mark = marks::glyph_for_row(&r.i, r.p, &r.n, r.d, tier);
@@ -331,7 +333,7 @@ impl Flea {
                     .flatten()
                     .map(|c| contrast::ensure_ratio(c, p.background, 3.0))
                     .unwrap_or(p.dim);
-                let size = MARK.min(ICON_SLOT);
+                let size = marks::size().min(ICON_SLOT);
                 Element::from(svg(marks::handle(mark, ink)).width(size).height(size))
             }
         });

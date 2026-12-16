@@ -62,11 +62,12 @@ pub fn shelf_rows(data: &Value) -> Vec<Row> {
     ]
 }
 
-// TextSize: the seven Omarchy stops, and "system" or a stop is the only stored shape.
-pub const STOPS: [u32; 7] = [9, 10, 11, 12, 14, 16, 20];
+// TextSize: every whole pixel of Omarchy's own range, and "system" or one of them is the only stored
+// shape. Omarchy's seven stops left 13, 15 and 17 to 19 out; src/uischema.rs takes the same range.
+pub const STOPS: [u32; 12] = [9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20];
 
 pub fn nearest(px: u32) -> u32 {
-    STOPS.iter().copied().fold(STOPS[0], |best, s| if s.abs_diff(px) < best.abs_diff(px) { s } else { best })
+    px.clamp(STOPS[0], STOPS[STOPS.len() - 1])
 }
 
 pub fn following(data: &Value) -> bool {
@@ -77,14 +78,14 @@ pub fn display_rows(data: &Value, f: &Facts) -> Vec<Row> {
     let follows = following(data);
     let effective = if follows { f.base_size } else { nearest(at(data, "/display/textSize/mode").as_f64().unwrap_or(0.0) as u32) };
     let near = nearest(effective);
-    let note = if !follows { "Your override.".to_string() } else if near == effective { "Omarchy's own size.".into() } else { format!("Omarchy's own size. The ruler marks {near}, the nearest stop.") };
+    let note = if !follows { "Your override.".to_string() } else if near == effective { "Omarchy's own size.".into() } else { format!("Omarchy's own size. The ruler marks {near}, the nearest size.") };
     let scale = if f.monitor_scale > 0.0 { format!("{}x", (f.monitor_scale * 100.0).round() / 100.0) } else { "not reported".into() };
     let theme = at(data, "/display/theme").as_str().unwrap_or("omarchy");
     vec![
         group("Text size"),
         Row { glyph: Some("type"), labels: vec!["Follow Omarchy".into(), "Override".into()], value: if follows { "Follow Omarchy" } else { "Override" }.into(), ..row(Kind::Choice, "textMode", "Text size") },
         Row { stops: STOPS.to_vec(), on: !follows, selected: STOPS.iter().position(|s| *s == near).unwrap_or(0), ..row(Kind::Ruler, "textStop", "") },
-        hint("Ctrl+Shift +/- walks them, Ctrl+Shift+0 follows."),
+        hint("A click picks a size, Left and Right step one pixel."),
         Row { role: "live", caption: note, ..fact("Effective", &format!("{effective} px")) },
         group("Scale"),
         Row { glyph: Some("maximize"), ..fact("Scale", &scale) },
@@ -93,6 +94,11 @@ pub fn display_rows(data: &Value, f: &Facts) -> Vec<Row> {
         check("display.hyprlandIcons", "Hyprland-aware icons", "hyprland", at(data, "/display/hyprlandIcons").as_bool() == Some(true)),
         check("display.fileTypeColors", "File type marks and colours", "palette", at(data, "/display/fileTypeColors").as_bool() == Some(true)),
         hint("Marks are Flea's own; the colours are yazi's table."),
+        group("Icons"),
+        choice("display.iconSet", "Icon set", Some("image"), vec![json!("marks"), json!("system")], &["Flea marks", "System theme"], at(data, "/display/iconSet")),
+        choice("display.iconSize", "Icon size", Some("maximize"), vec![json!("small"), json!("medium"), json!("large")], &["Small", "Medium", "Large"], &json!(at(data, "/display/iconSize").as_str().unwrap_or("medium"))),
+        choice("display.iconWeight", "Mark weight", Some("type"), vec![json!("light"), json!("regular"), json!("bold")], &["Light", "Regular", "Bold"], &json!(at(data, "/display/iconWeight").as_str().unwrap_or("regular"))),
+        hint("The system theme is the desktop's own icon theme, in the listing; a name it lacks keeps its mark."),
         group("Palette"),
         Row { glyph: Some("palette"), role: "live", ..fact("Theme", crate::theme::name_of(theme).unwrap_or("Omarchy")) },
         hint("The Theme section carries the catalog."),

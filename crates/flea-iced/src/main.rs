@@ -36,6 +36,7 @@ mod form;
 mod filter;
 mod format;
 mod grid;
+mod icontheme;
 mod gridview;
 #[cfg(test)]
 mod live_tests;

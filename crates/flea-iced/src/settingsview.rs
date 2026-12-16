@@ -97,7 +97,8 @@ impl Flea {
             Kind::Ruler => {
                 let mut stops = IcedRow::new().spacing(14);
                 for (k, s) in r.stops.iter().enumerate() {
-                    stops = stops.push(text(s.to_string()).color(if k == r.selected && r.on { p.accent } else { p.muted }));
+                    let ink = if k == r.selected && r.on { p.accent } else { p.muted };
+                    stops = stops.push(button(text(s.to_string())).padding(0).on_press(Message::PanelPick(i, k)).style(move |_, _| button::Style { text_color: ink, ..Default::default() }));
                 }
                 row![space().width(MARK), stops].spacing(10).into()
             }

@@ -46,9 +46,11 @@ impl Flea {
         let pane = v.pane;
         let Some(r) = pane.row_at(i) else { return space().width(g.cell_w).height(g.cell_h).into() };
         let (cursor, selected, focused) = (i == pane.cursor, pane.selection.contains(&i), v.focused);
-        let slot: Element<'a, Message> = match pane.thumb_file(i).and_then(|f| self.decoded.get(f)) {
-            Some(h) => image(h.clone()).width(g.thumb).height(g.thumb).into(),
-            None => {
+        let themed = crate::icontheme::for_row(self.prefs.icon_system, &r.i, r.p, true);
+        let slot: Element<'a, Message> = match (pane.thumb_file(i).and_then(|f| self.decoded.get(f)), themed) {
+            (Some(h), _) => image(h.clone()).width(g.thumb).height(g.thumb).into(),
+            (None, Some(icon)) => crate::icontheme::draw(icon, g.thumb),
+            (None, None) => {
                 let tier = pane.file_type_colours;
                 let mark = marks::glyph_for_row(&r.i, r.p, &r.n, r.d, tier);
                 let rest = if cursor || selected { p.foreground } else { p.muted };
