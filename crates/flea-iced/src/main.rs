@@ -79,6 +79,8 @@ mod protocols;
 mod rail;
 mod railshell;
 mod railview;
+#[cfg(test)]
+mod renderer_tests;
 mod scripts;
 mod search;
 mod sendshell;

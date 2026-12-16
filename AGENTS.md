@@ -5791,6 +5791,20 @@ regression here: it advertises no `wp_color_manager_v1`, so Mesa lists it no flo
 unpatched binary rendered right in it on the same Mesa, through `Rgb10a2Unorm`. Check
 colours on the real desktop, against the theme's hex, after an iced or Mesa upgrade.
 
+**The same vendored copy asks wgpu for the low-power card.** iced 0.14 falls back to
+`HighPerformance` when `WGPU_POWER_PREF` names nothing, a discrete card ahead of an integrated one,
+so on a machine with both the listing was drawn on the discrete card whatever the monitor hangs
+off. Measured 2026-12-16 on a desktop with an NVIDIA card beside an AMD integrated chip, the monitor
+on the chip: 60 MiB held on the card and 152 MiB of window `Pss`, against 75 to 76 MiB with the chip
+drawing. The difference is the card's driver mapped into the process and nothing Flea allocates.
+The variable is still read first, so `WGPU_POWER_PREF=high` puts the window back on the card.
+**It is a patch and not a variable set at startup**, because the window's environment is what every
+program it opens inherits, the reason `thp::enable()` exists. `src/renderer_tests.rs` holds both
+vendored lines and the lock entry: which card draws shows only on a machine with two, and the
+washed-out colours only under `wp_color_management_v1`, so no suite that runs here sees either.
+// corner: a monitor on the discrete card now gets its frames from the integrated chip, which was
+not measured; and the QML window chooses its card through Qt and is not changed.
+
 **`clipboard_wayland` is patched too, from `crates/flea-iced/vendor/clipboard_wayland`, because the
 window may make exactly one `wl_data_device`.** Hyprland sends a client's drag and selection events
 to the first data device that client made and to no other; iced's clipboard (smithay-clipboard) made

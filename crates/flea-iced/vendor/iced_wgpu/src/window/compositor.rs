@@ -81,9 +81,14 @@ impl Compositor {
         let compatible_surface = compatible_window
             .and_then(|window| instance.create_surface(window).ok());
 
+        // Flea's patch: iced asks for the high-performance card when WGPU_POWER_PREF names
+        // none, so beside an integrated chip a discrete card drew a file listing, with its
+        // driver's memory in the window and its frames handed across to the chip the monitor
+        // is on. Flea asks for the low-power one; the variable still decides when it is set.
+        // crates/flea-iced/vendor/README.md.
         let adapter_options = wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::from_env()
-                .unwrap_or(wgpu::PowerPreference::HighPerformance),
+                .unwrap_or(wgpu::PowerPreference::LowPower),
             compatible_surface: compatible_surface.as_ref(),
             force_fallback_adapter: false,
         };

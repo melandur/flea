@@ -321,3 +321,22 @@ the one answering. Run `flea --default` and Flea's own file is the one that is n
 `$XDG_DATA_HOME` is read before `/usr/share`; run `flea --default off` and it goes back to whichever
 packaged registration is read first. Removing the file manager you are not using works too, and is
 the only thing that changes the answer for a user who never runs `flea --default`.
+
+## Which graphics card draws the window
+
+On a machine with two, the low-power one: an integrated chip ahead of a discrete card. A file
+listing is light work, and a discrete card's driver costs the window memory it has no use for.
+Measured on a desktop with an NVIDIA card beside an AMD integrated chip, the window took 152 MiB
+drawing on the card and 75 MiB drawing on the chip, and held 60 MiB of the card's own memory.
+
+To draw on the discrete card anyway:
+
+```
+WGPU_POWER_PREF=high flea
+```
+
+A machine with one card draws on that card either way. To see which card a window is on,
+`nvidia-smi` lists it as a `C+G` process holding tens of MiB while it draws on an NVIDIA card, and
+as a `G` process holding a few MiB it never uses when it draws elsewhere. This is the iced window's
+rule; the Quickshell window (`FLEA_FRONTEND=qs`) chooses its card through Qt and is not changed by
+it.

@@ -47,8 +47,9 @@ opt-level = 3
 lto = true
 strip = true
 
-# iced_wgpu 0.14.0 with one line changed, so web-colors never picks the Rgba16Float swapchain Mesa
-# 26.3 started listing first on Hyprland, which washed the whole window out. vendor/README.md.
+# iced_wgpu 0.14.0 with two lines changed: web-colors never picks the Rgba16Float swapchain Mesa
+# 26.3 started listing first on Hyprland, which washed the whole window out, and the window asks
+# for the low-power card where iced asks for the high-performance one. vendor/README.md.
 [patch.crates-io]
 iced_wgpu = { path = "vendor/iced_wgpu" }
 # clipboard_wayland 0.2.2 made to start no data device of its own: Hyprland sends a client's drag and
