@@ -61,6 +61,15 @@ pub fn valid_host(host: &str) -> bool {
     bracketed || plain
 }
 
+// What a pasted address leaves in the Host box: its scheme, a user in front of the host and the
+// slash after it. Each has a field of its own, so the host is what remains.
+pub fn clean_host(host: &str) -> &str {
+    let host = host.trim();
+    let host = host.split_once("://").map_or(host, |(_, rest)| rest);
+    let host = host.rsplit_once('@').map_or(host, |(_, rest)| rest);
+    host.trim_end_matches('/')
+}
+
 pub fn valid_port(port: &str) -> bool {
     port.is_empty() || (port.bytes().all(|b| b.is_ascii_digit()) && port.parse::<u32>().is_ok_and(|n| (1..=65535).contains(&n)))
 }
@@ -112,19 +121,20 @@ impl Form {
     }
 
     pub fn complete(&self) -> bool {
-        valid_host(self.host.trim()) && valid_port(self.port.trim())
+        valid_host(clean_host(&self.host)) && valid_port(self.port.trim())
     }
 
     // Protocols.uri: "" while the host or port is not valid; a default port is never written.
     pub fn uri(&self) -> String {
-        let (host, port) = (self.host.trim(), self.port.trim());
+        let (host, port) = (clean_host(&self.host), self.port.trim());
         if !valid_host(host) || !valid_port(port) {
             return String::new();
         }
         let spec = self.spec();
         let mut head = format!("{}://", scheme(&self.protocol, self.tls));
         if spec.credentials {
-            let user = self.user.trim();
+            // The form writes the "@" itself, so one typed at either end is not part of the name.
+            let user = self.user.trim().trim_matches('@').trim();
             if !user.is_empty() {
                 let domain = if spec.domain { self.domain.trim() } else { "" };
                 if !domain.is_empty() {
@@ -137,12 +147,9 @@ impl Form {
         if !port.is_empty() && port.parse::<u16>().ok() != Some(port_for(&self.protocol, self.tls)) {
             head += &format!(":{port}");
         }
-        let path = self.path.trim();
-        if path.is_empty() {
-            return head + "/";
-        }
-        let encoded = path.split('/').map(encode_component).collect::<Vec<_>>().join("/");
-        if encoded.starts_with('/') { head + &encoded } else { format!("{head}/{encoded}") }
+        // Empty parts are dropped, so a slash typed at either end or twice never becomes "//".
+        let parts: Vec<String> = self.path.trim().split('/').filter(|part| !part.is_empty()).map(encode_component).collect();
+        format!("{head}/{}", parts.join("/"))
     }
 
     // Protocols.label: the typed label, else the path's last part, else the host.
@@ -153,7 +160,7 @@ impl Form {
         }
         let path = self.path.trim_end_matches('/');
         let leaf = path.rsplit('/').next().unwrap_or(path);
-        if leaf.is_empty() { self.host.trim().to_string() } else { leaf.to_string() }
+        if leaf.is_empty() { clean_host(&self.host).to_string() } else { leaf.to_string() }
     }
 }
 

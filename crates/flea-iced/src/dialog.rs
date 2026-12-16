@@ -157,7 +157,7 @@ impl Flea {
             d.status = "Enter a valid host and port.".into();
             return Task::none();
         }
-        if d.form.spec().credentials && !d.form.user.trim().is_empty() && d.form.password.is_empty() {
+        if d.form.spec().credentials && !d.form.user.trim().trim_matches('@').trim().is_empty() && d.form.password.is_empty() {
             d.status = "Enter the password to mount this location.".into();
             d.retrying = true;
             d.failed_connect = false;

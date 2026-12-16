@@ -77,3 +77,15 @@ fn the_label_falls_back_to_the_path_leaf_then_the_host() {
     f.label = " Mine ".into();
     assert_eq!(f.label_text(), "Mine");
 }
+
+#[test]
+fn separators_typed_into_the_fields_are_not_written_twice() {
+    let mut f = form("SFTP", "sftp://me@submit02.example.ch/");
+    f.user = "me@".into();
+    f.path = "//storage//homefs/me/".into();
+    assert_eq!(f.uri(), "sftp://me@submit02.example.ch/storage/homefs/me");
+    f.path = "/".into();
+    f.user = "@".into();
+    assert_eq!(f.uri(), "sftp://submit02.example.ch/");
+    assert!(f.complete());
+}
