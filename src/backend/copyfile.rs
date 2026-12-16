@@ -94,10 +94,28 @@ fn copy_file_at(src: At, dst: At, total: u64, p: &mut Progress) -> Result<(), Fl
         return Err(left_partial(p, dst.named, from_io("copy", &dst.named.to_string_lossy(), &e)));
     }
     keep_times(&w, source.as_ref());
+    land(p, done, dst, w)?;
     if let Some(carried) = p.tree.as_mut() {
         *carried += done;
     }
     Ok(())
+}
+
+// The copy counts once close(2) has answered and a fresh look by name shows every byte written: a
+// network or FUSE mount reports a write it could not finish at close, which a dropped File threw
+// away, and gvfs answers close before an upload has ended. A move across filesystems removes its
+// source only after this, so a copy that did not land no longer costs the original.
+fn land(p: &mut Progress, len: u64, dst: At, w: std::fs::File) -> Result<(), FleaError> {
+    use crate::backend::landed::{await_landed, close_file, Unlanded};
+    match close_file(w).map_err(Unlanded::Failed).and_then(|()| await_landed(dst.at, len, p.cancel)) {
+        Ok(()) => Ok(()),
+        // A cancel while the landing was waited for goes the way every other cancel here does.
+        Err(Unlanded::Cancelled) => {
+            let _ = std::fs::remove_file(dst.at);
+            Err(cancel_err(dst.named))
+        }
+        Err(e) => Err(left_partial(p, dst.named, e.error("copy", dst.named))),
+    }
 }
 
 // The permission bits a copy carries: the source's own, minus anything the umask withholds, and never
@@ -325,3 +343,6 @@ fn cancel_err(path: &Path) -> FleaError {
 #[cfg(test)]
 #[path = "copyfile_tests.rs"]
 mod tests;
+#[cfg(test)]
+#[path = "copyland_tests.rs"]
+mod land_tests;

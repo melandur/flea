@@ -3925,6 +3925,23 @@ whose copy exists; `remove_dir_all` took with it whatever a sync client wrote in
 the copy ran. Anything new or changed stays, and the item reports how many were kept. Copies keep
 their source's access and modification times, best effort, as `cp -a` and `mv` do.
 
+**A copied file counts only once `close(2)` has answered and a fresh look shows all of it.**
+`File::flush` does nothing and a dropped `File` throws away what close answers, which is where a
+network or FUSE mount reports a write it could not finish: that failure was a silent success, and a
+move across filesystems went on to remove its source. `copyfile.rs` `land` closes the file itself
+through `landed::close_file`, and `landed::await_landed` then looks the name up again and wants a
+regular file of exactly the bytes written. gvfs answers close before a WebDAV or phone upload has
+ended, so a short file is looked at again every 50 ms, for ten seconds plus one a MiB. A close that
+failed or a file that never showed whole fails the item, the second with `copied, but the drive did
+not confirm the file`, and what is left is reported in `Progress.partial` like any other partial; a
+cancel during the wait removes the destination the way every other cancel does. Ported from upstream
+`13802db40`, that part only: its check that the source did not change under the read is not here.
+Measured, a duplicate of 20,000 one-kilobyte files on tmpfs over nine interleaved pairs: 125 ms
+median before and 136 after, slower in nine of nine, which is the one extra `lstat` a file.
+// corner: no mount that fails a close or lands late was driven; both are faults `landed.rs` injects
+for its own tests. A mount that never reports the length written now fails every copy onto it, after
+the wait, where it used to pass.
+
 **A restore is checked before gio sees it.** `gio trash --list` prints a trashed path verbatim, so a
 name holding a newline and a tab forged a line whose URI was `--empty`, and undo ran
 `gio trash --restore --empty`. Only a `trash:///` URI with an absolute original is an entry, and the

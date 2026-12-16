@@ -61,6 +61,7 @@ pub mod thumbwrite;
 // File operations and the undo journal they record into.
 pub mod convert;
 pub mod copyfile;
+pub mod landed;
 pub mod copynode;
 pub mod movesource;
 pub mod ops;
