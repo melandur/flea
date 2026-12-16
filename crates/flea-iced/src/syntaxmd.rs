@@ -102,7 +102,9 @@ fn word_at(t: &[u8], at: Option<usize>) -> bool {
 // One INLINE match at `i`: its end and the role, or the link's three parts.
 fn inline_at(text: &str, i: usize) -> Option<usize> {
     let t = text.as_bytes();
-    let rest = &text[i..];
+    // inline() steps a byte at a time, and every match opens on an ASCII character: a byte inside a
+    // wider character opens nothing, and the line cannot be cut there.
+    let rest = text.get(i..)?;
     let closed_by = |open: &str, body_ok: &dyn Fn(char) -> bool, close: &str, first_ok: &dyn Fn(char) -> bool| -> Option<usize> {
         let after = rest.strip_prefix(open)?;
         let first = after.chars().next().filter(|c| first_ok(*c))?;

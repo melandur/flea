@@ -98,6 +98,23 @@ fn markdown_is_read_a_line_at_a_time() {
     assert_eq!(html("a.md", "1. one"), "[O:1. ]one");
 }
 
+// Prose is any text: the walk for inline marks stepped a byte at a time and cut the line at each
+// step, which panics inside a character wider than one byte, so a README holding one ü took the window.
+#[test]
+fn markdown_prose_holds_any_character() {
+    assert_eq!(html("a.md", "Grüße aus Zürich"), "Grüße aus Zürich");
+    assert_eq!(html("a.md", "**Grüße** und *schön* `ä`"), "[G:**Grüße**] und [P:*schön*] [S:`ä`]");
+    assert_eq!(html("a.md", "日本語 *強調* 🎉 __太字__"), "日本語 [P:*強調*] 🎉 [G:__太字__]");
+    assert_eq!(html("a.md", "[Über](http://e/ü) ![图](b.png)"), "[[B:Über]]([N:http://e/ü]) ![[B:图]]([N:b.png])");
+    assert_eq!(html("a.md", "é <https://e/ü> é"), "é [N:<https://e/ü>] é");
+    assert_eq!(html("a.md", "- ä\n> „so“\n1. ü"), "[O:- ]ä\n[O:> ]„so“\n[O:1. ]ü");
+    assert_eq!(html("a.md", "# Über\n— — —\nnaïve_snake_ü"), "[H:# Über]\n— — —\nnaïve_snake_ü");
+    // A mark left open beside a wide character is plain text, and the walk still ends.
+    assert_eq!(html("a.md", "*ü `é [ö](x _ä"), "*ü `é [ö](x _ä");
+    assert_eq!(html("a.md", "```python\nx = 'ü'  # é\n```\nü"), "[C:```python]\nx [O:=] [S:'ü']  [C:# é]\n[C:```]\nü");
+    assert_eq!(html("a.md", "```ü\nä\n```"), "[C:```ü]\n[S:ä]\n[C:```]");
+}
+
 #[test]
 fn what_a_run_leaves_open_is_where_the_next_starts() {
     let open = paint("a.c", "x /* one", None);
@@ -124,4 +141,37 @@ fn the_corners_each_family_has() {
     assert_eq!(expand_tabs("\tx\na\ty"), "    x\na   y");
     // A file is arbitrary text: a multibyte name and an escape before one stay whole.
     assert_eq!(html("a.py", "é = 'ü\\é'"), "é [O:=] [S:'ü][N:\\é][S:']");
+}
+
+// syntaxview.rs cuts each line at the spans it is handed, so for any text at all a family must
+// answer without a panic, and with spans that lie on whole characters and in order: show() cuts the
+// same way and panics on one that does not. The pieces are every family's openers beside characters
+// of two, three and four bytes; the sequence is fixed, so a failure repeats.
+#[test]
+fn any_text_paints_into_spans_that_cut_the_line_whole() {
+    const PIECES: &[&str] = &[
+        "*", "**", "_", "__", "`", "```", "~~~", "[", "]", "(", ")", "](", "!", "<", "</", ">", "<https://", "#", "-", "--[[", "]]", "1.",
+        "/*", "*/", "//", "'", "\"", "\"\"\"", "\\", "@", "$", "=", ",", "def", "fn", "a", "7", " ", "\t", "\n", "\r", "ü", "\u{301}", "日", "🎉",
+    ];
+    let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+    let mut pick = |n: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % n as u64) as usize
+    };
+    for (key, _) in lang::EXTENSIONS {
+        let sp = spec(key).expect("a family");
+        for _ in 0..1500 {
+            let text: String = (0..pick(24)).map(|_| PIECES[pick(PIECES.len())]).collect();
+            show(&text, &highlight(&text, sp, None));
+            // And a line at a time with the state carried down, the way the view asks.
+            let mut state = None;
+            for line in text.split('\n') {
+                let painted = highlight(line, sp, state.as_ref());
+                show(line, &painted);
+                state = painted.state;
+            }
+        }
+    }
 }
